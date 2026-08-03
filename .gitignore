@@ -1,0 +1,28 @@
+## Build
+bin/
+obj/
+out/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+## IDE
+.vs/
+.idea/
+*.swp
+*~
+
+## OS
+.DS_Store
+Thumbs.db
+
+## Logs / secrets
+*.log
+appsettings.*.local.json
+.env
+.env.*
+
+## Publish
+publish/
+artifacts/
