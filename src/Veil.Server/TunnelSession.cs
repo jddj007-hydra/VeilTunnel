@@ -51,14 +51,21 @@ internal sealed class TunnelSession
                 return;
             }
 
-            // 2) Encrypted open control frame
+            // 2) Encrypted open control frame.
+            // Wrong token ⇒ different KDF keys ⇒ GCM open fails here (auth without HTTP header).
             var openBuf = new byte[Math.Min(_options.BufferSize, 16 * 1024)];
             int openPlainLen;
             try
             {
                 openPlainLen = await RecvSealedAsync(_ws, crypto, openBuf, token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or CryptographicException or InvalidOperationException)
+            catch (CryptographicException ex)
+            {
+                _logger.LogWarning(ex, "[{Id}] sealed open failed (bad token or tamper)", _sessionId);
+                await SafeCloseAsync(WebSocketCloseStatus.PolicyViolation, "auth", ct).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or InvalidOperationException)
             {
                 _logger.LogDebug(ex, "[{Id}] open frame not received", _sessionId);
                 return;

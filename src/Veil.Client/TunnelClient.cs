@@ -233,7 +233,9 @@ internal sealed class TunnelClient
         var ws = new ClientWebSocket();
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
 
-        if (!string.IsNullOrEmpty(_opt.Token) && !_opt.TokenInQuery)
+        // Default: do NOT put the token on the HTTP upgrade (avoids WAF/proxy logs).
+        // E2E KDF already binds the token. Opt-in only when server.RequireHttpToken=true.
+        if (_opt.SendHttpToken && !string.IsNullOrEmpty(_opt.Token) && !_opt.TokenInQuery)
             ws.Options.SetRequestHeader(_opt.TokenHeader, _opt.Token);
 
         ws.Options.SetRequestHeader("User-Agent", "Mozilla/5.0");
@@ -248,7 +250,8 @@ internal sealed class TunnelClient
 
     private Uri BuildUri()
     {
-        if (string.IsNullOrEmpty(_opt.Token) || !_opt.TokenInQuery)
+        // Query token is opt-in and discouraged (access logs).
+        if (!_opt.SendHttpToken || string.IsNullOrEmpty(_opt.Token) || !_opt.TokenInQuery)
             return _opt.Server;
 
         var ub = new UriBuilder(_opt.Server);

@@ -70,9 +70,10 @@ public sealed class VeilMiddleware
 
         var clientIp = GetClientIp(context);
 
-        if (!IsAuthorized(context, opts))
+        // HTTP-layer token is optional. Default auth is E2E (token bound into session KDF).
+        if (opts.RequireHttpToken && !IsHttpAuthorized(context, opts))
         {
-            _logger.LogWarning("Unauthorized tunnel attempt from {IP}", clientIp);
+            _logger.LogWarning("Unauthorized HTTP upgrade from {IP}", clientIp);
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
@@ -167,17 +168,19 @@ public sealed class VeilMiddleware
         return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsAuthorized(HttpContext context, VeilOptions opts)
+    /// <summary>
+    /// Optional HTTP upgrade gate. Off by default — secrets stay out of proxy/WAF logs.
+    /// </summary>
+    private static bool IsHttpAuthorized(HttpContext context, VeilOptions opts)
     {
         if (string.IsNullOrEmpty(opts.Token))
-            return true; // auth disabled
+            return true;
 
         string? provided = null;
 
         if (context.Request.Headers.TryGetValue(opts.TokenHeaderName, out var headerVals))
             provided = headerVals.FirstOrDefault();
 
-        // Also accept Authorization: Bearer <token>
         if (string.IsNullOrEmpty(provided) &&
             context.Request.Headers.TryGetValue("Authorization", out var authVals))
         {

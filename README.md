@@ -54,7 +54,10 @@ WebSocket 建立后：
 
 因此即便走明文 `ws://:80`，或 WAF 持有站点证书做了 TLS 卸载，中间人也**看不到**目标地址和 TCP/SSH 内容，只能看到不透明二进制。
 
-认证仍在 HTTP 升级阶段（Header / Query / Bearer）。**注意：在明文 HTTP 上，Token Header 本身仍可能被 WAF/日志看到**——生产请用 `wss://`，并避免 `--token-in-query`。
+**认证默认不走 HTTP：** Token 只参与 E2E 密钥派生（混入 HKDF IKM）。  
+HTTP 升级请求**默认不带** `X-Api-Key` / Query / Bearer，WAF 与反向代理 access log 里看不到密钥。  
+错误 Token ⇒ 密封 open 帧 GCM 解不开 ⇒ 会话直接关闭。  
+若需要双重门禁，可设 `RequireHttpToken: true`（服务端）并在客户端加 `--http-token`。
 
 ---
 
@@ -83,7 +86,7 @@ builder.Services.AddVeil(builder.Configuration);
 // {
 //     o.Path = "/api/v1/stream";
 //     o.Token = builder.Configuration["Veil:Token"]!;
-//     o.TokenHeaderName = "X-Api-Key";
+//     o.RequireHttpToken = false; // default: token only in E2E KDF
 //     o.AllowedTargets = ["127.0.0.1:22", "127.0.0.1:3306"];
 //     o.MaxSessions = 32;
 // });
@@ -111,8 +114,9 @@ app.Run();
   "Veil": {
     "Path": "/api/v1/stream",
     "Token": "use-a-long-random-secret",
+    "RequireHttpToken": false,
     "TokenHeaderName": "X-Api-Key",
-    "AllowTokenInQuery": true,
+    "AllowTokenInQuery": false,
     "AllowedTargets": [
       "127.0.0.1:22",
       "localhost:22",
@@ -137,16 +141,17 @@ export Veil__Token="$(openssl rand -hex 32)"
 | 选项 | 说明 | 默认 |
 |------|------|------|
 | `Path` | WebSocket 路径 | `/api/v1/stream` |
-| `Token` | 共享密钥；空 = 不校验（仅建议本地调试） | `""` |
-| `TokenHeaderName` | 携带 Token 的 Header 名 | `X-Api-Key` |
-| `AllowTokenInQuery` | 是否允许 Query / `token` / `access_token` | `true` |
+| `Token` | 共享密钥，混入 E2E KDF；空 = 无密钥绑定（仅建议本地调试） | `""` |
+| `RequireHttpToken` | 是否**额外**要求 HTTP 升级带 Token | `false` |
+| `TokenHeaderName` | 仅当 `RequireHttpToken` 时使用的 Header 名 | `X-Api-Key` |
+| `AllowTokenInQuery` | 仅当 `RequireHttpToken` 时是否接受 Query | `false` |
 | `AllowedTargets` | 服务器侧允许的 `host:port` 白名单 | loopback:22 |
 | `ConnectTimeout` | 连本机 TCP 超时 | 10s |
 | `IdleTimeout` | 双向空闲超时，`00:00:00` = 不限制 | 30m |
 | `BufferSize` | 单方向缓冲区 | 16384 |
 | `MaxSessions` | 最大并发隧道，`0` = 不限制 | 64 |
 
-也接受 `Authorization: Bearer <token>`。
+默认推荐：只配 `Token`，HTTP 层不验密。`RequireHttpToken=true` 时才检查 Header / Bearer（以及可选 Query）。
 
 ---
 
@@ -178,9 +183,10 @@ veil client \
 | 参数 | 说明 |
 |------|------|
 | `--server, -s` | `ws://` 或 `wss://` 完整 URL |
-| `--token, -t` | 与服务器共享的密钥 |
-| `--token-header` | Header 名（默认 `X-Api-Key`） |
-| `--token-in-query` | 改走 Query（部分代理会剥自定义头） |
+| `--token, -t` | 共享密钥（**默认只进 E2E KDF，不进 HTTP**） |
+| `--http-token` | 可选：升级请求也带 Token（配合服务端 `RequireHttpToken`） |
+| `--token-header` | 与 `--http-token` 联用的 Header 名 |
+| `--token-in-query` | 与 `--http-token` 联用走 Query（会进日志，不推荐） |
 | `--local, -l` | 本地监听，`2222` / `127.0.0.1:2222` / `0.0.0.0:2222` |
 | `--remote, -r` | 服务器本机目标（须在白名单内） |
 | `--no-reconnect` | 握手失败不重试 |
@@ -208,14 +214,19 @@ ssh -p 2222 youruser@127.0.0.1
 经反向代理（Nginx）时，记得开启 WebSocket 升级：
 
 ```nginx
-location /api/v1/stream {
-    proxy_pass         http://127.0.0.1:5080;
+location = /api/v1/stream {
+    proxy_pass         http://127.0.0.1:18080;
     proxy_http_version 1.1;
     proxy_set_header   Upgrade $http_upgrade;
     proxy_set_header   Connection "upgrade";
     proxy_set_header   Host $host;
-    proxy_set_header   X-Api-Key $http_x_api_key;
+    proxy_set_header   X-Real-IP $remote_addr;
+    proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header   X-Forwarded-Proto $scheme;
+    # Token 默认不在 HTTP 头里，无需转发 X-Api-Key
     proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering    off;
 }
 ```
 
@@ -250,11 +261,12 @@ echo hello | nc -q1 127.0.0.1 19022
 
 ## 安全说明
 
-1. **Token**：生产必须设置长随机 Token；优先 Header / Bearer，避免进访问日志的 Query。  
-2. **白名单**：`AllowedTargets` 默认仅 loopback:22，切勿配置成 `0.0.0.0:*` 或内网大段，防止变成开放代理。  
-3. **TLS**：公网务必 `wss://`，由 Kestrel / Nginx / 云 LB 终止 TLS。  
-4. **隐蔽性**：路径、Header 名均可改成与现有 API 一致的风格；流量在 TLS 内，帧内无 `chisel`/`wstunnel`/`veil` 字符串。  
-5. **权限**：隧道能访问的是 **服务器进程所在主机** 上白名单端口，请按最小权限配置。
+1. **Token**：生产必须设置长随机 Token。默认**不出现在 HTTP**，只绑定 E2E 会话密钥；勿用 `--token-in-query`。  
+2. **E2E**：WS 内 AES-GCM，WAF 即使卸 TLS 也读不到目标与 TCP 内容。  
+3. **白名单**：`AllowedTargets` 默认仅 loopback:22，切勿配成开放代理。  
+4. **TLS**：公网仍建议 `wss://`（保护升级元数据与流量形态）；E2E 与 TLS 互补而非互斥。  
+5. **隐蔽性**：路径可改成与现有 API 一致；帧内无产品名字符串。  
+6. **权限**：隧道只能打到服务器本机白名单端口。
 
 ---
 

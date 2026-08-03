@@ -51,6 +51,7 @@ internal static class App
         string? server = null;
         string token = "";
         string tokenHeader = "X-Api-Key";
+        bool sendHttpToken = false;
         bool tokenInQuery = false;
         string? local = null;
         string remote = "127.0.0.1:22";
@@ -80,11 +81,17 @@ internal static class App
                 case "-t":
                     token = Next();
                     break;
+                case "--http-token":
+                    // Opt-in: also place token on HTTP upgrade (server RequireHttpToken=true).
+                    sendHttpToken = true;
+                    break;
                 case "--token-header":
                     tokenHeader = Next();
+                    sendHttpToken = true;
                     break;
                 case "--token-in-query":
                     tokenInQuery = true;
+                    sendHttpToken = true;
                     break;
                 case "--local":
                 case "-l":
@@ -132,6 +139,8 @@ internal static class App
             throw new ArgumentException("--local is required");
         if (string.IsNullOrWhiteSpace(remote))
             throw new ArgumentException("--remote is required");
+        if (string.IsNullOrWhiteSpace(token))
+            throw new ArgumentException("--token is required (bound into E2E session keys; not sent on HTTP by default)");
 
         if (!Uri.TryCreate(server, UriKind.Absolute, out var uri) ||
             (uri.Scheme != "ws" && uri.Scheme != "wss"))
@@ -143,6 +152,7 @@ internal static class App
         {
             Server = uri,
             Token = token,
+            SendHttpToken = sendHttpToken,
             TokenHeader = tokenHeader,
             TokenInQuery = tokenInQuery,
             Local = local!,
@@ -178,9 +188,11 @@ Usage:
 
 Options:
   --server, -s URL          WebSocket endpoint (ws:// or wss://)          [required]
-  --token, -t VALUE         Shared secret (sent via header by default)
-  --token-header NAME       Header name for token                         [default: X-Api-Key]
-  --token-in-query          Send token as query string instead of header
+  --token, -t VALUE         Shared secret (E2E KDF binder)                [required]
+                            NOT placed on HTTP by default (no header/query)
+  --http-token              Also send token on HTTP upgrade (legacy dual-gate)
+  --token-header NAME       With --http-token: header name                [default: X-Api-Key]
+  --token-in-query          With --http-token: use query string (logged — avoid)
   --local, -l HOST:PORT     Local listen address (port-only => 127.0.0.1) [required]
   --remote, -r HOST:PORT    Target on the server host                     [default: 127.0.0.1:22]
   --reconnect BOOL          Retry WS connect if handshake fails           [default: true]
@@ -194,8 +206,7 @@ Options:
   --help, -h                Show this help
 
 Example (SSH via tunnel):
-  # terminal 1 — host API with Veil middleware
-  # terminal 2
+  # token stays out of HTTP headers / WAF logs — bound into E2E session keys only
   veil client -s wss://api.example.com/api/v1/stream -t $VEIL_TOKEN -l 2222 -r 127.0.0.1:22
   ssh -p 2222 user@127.0.0.1
 """);

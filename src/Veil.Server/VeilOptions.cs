@@ -14,21 +14,31 @@ public sealed class VeilOptions
     public string Path { get; set; } = "/api/v1/stream";
 
     /// <summary>
-    /// Shared secret. Empty disables auth (not recommended outside local dev).
+    /// Shared secret mixed into the E2E session KDF.
+    /// Without the correct token, peers cannot decrypt open/status/data frames.
+    /// Empty disables the KDF binder (not recommended outside local dev).
     /// </summary>
     public string Token { get; set; } = string.Empty;
 
     /// <summary>
-    /// Header used to carry the token. Query string key can mirror this name.
+    /// When true, also require the token on the HTTP upgrade (Header / Bearer / optional Query).
+    /// Default is <c>false</c>: the upgrade request stays free of secrets so reverse-proxy
+    /// and WAF access logs never see the key. Auth is enforced by E2E crypto instead.
+    /// </summary>
+    public bool RequireHttpToken { get; set; } = false;
+
+    /// <summary>
+    /// Header used when <see cref="RequireHttpToken"/> is enabled.
     /// Default looks like a generic API key header rather than a tunnel marker.
     /// </summary>
     public string TokenHeaderName { get; set; } = "X-Api-Key";
 
     /// <summary>
-    /// When true, also accept token via ?{TokenHeaderName}=... or ?token=...
-    /// Useful behind reverse proxies that strip custom headers on upgrade.
+    /// When <see cref="RequireHttpToken"/> is enabled, also accept token via
+    /// ?{TokenHeaderName}=... / ?token=... / ?access_token=...
+    /// Prefer leaving this <c>false</c> — query strings land in access logs.
     /// </summary>
-    public bool AllowTokenInQuery { get; set; } = true;
+    public bool AllowTokenInQuery { get; set; } = false;
 
     /// <summary>
     /// Allowed remote TCP targets on the server host.
