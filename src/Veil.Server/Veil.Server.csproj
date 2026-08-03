@@ -5,12 +5,31 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>Veil.Server</RootNamespace>
-    <Description>Lightweight WebSocket TCP tunnel middleware for ASP.NET Core</Description>
+    <IsPackable>true</IsPackable>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+
+    <!-- NuGet -->
+    <PackageId>Veil.Server</PackageId>
     <Version>1.0.0</Version>
+    <Authors>VeilTunnel</Authors>
+    <Company>VeilTunnel</Company>
+    <Copyright>Copyright (c) VeilTunnel contributors</Copyright>
+    <Description>Lightweight WebSocket ↔ TCP tunnel middleware for ASP.NET Core. Embed in your WebAPI (mode A) or host in a long-lived edge/sidecar process.</Description>
+    <PackageTags>websocket;tunnel;tcp;aspnetcore;ssh;middleware;chisel;wstunnel</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>PACKAGE.md</PackageReadmeFile>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <PackageProjectUrl>https://github.com/jddj007-hydra/VeilTunnel</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/jddj007-hydra/VeilTunnel</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="PACKAGE.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
 </Project>
