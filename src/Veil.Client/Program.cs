@@ -50,9 +50,6 @@ internal static class App
     {
         string? server = null;
         string token = "";
-        string tokenHeader = "X-Api-Key";
-        bool sendHttpToken = false;
-        bool tokenInQuery = false;
         string? local = null;
         string remote = "127.0.0.1:22";
         bool reconnect = true;
@@ -80,18 +77,6 @@ internal static class App
                 case "--token":
                 case "-t":
                     token = Next();
-                    break;
-                case "--http-token":
-                    // Opt-in: also place token on HTTP upgrade (server RequireHttpToken=true).
-                    sendHttpToken = true;
-                    break;
-                case "--token-header":
-                    tokenHeader = Next();
-                    sendHttpToken = true;
-                    break;
-                case "--token-in-query":
-                    tokenInQuery = true;
-                    sendHttpToken = true;
                     break;
                 case "--local":
                 case "-l":
@@ -128,6 +113,13 @@ internal static class App
                 case "-q":
                     level = LogLevel.Warn;
                     break;
+                // Removed: --http-token / --token-header / --token-in-query
+                // Token is E2E-only and must never appear on the HTTP upgrade.
+                case "--http-token":
+                case "--token-header":
+                case "--token-in-query":
+                    throw new ArgumentException(
+                        $"{key} was removed — token is never sent on HTTP (E2E KDF only). Use --token.");
                 default:
                     throw new ArgumentException($"Unknown argument: {key}");
             }
@@ -140,7 +132,7 @@ internal static class App
         if (string.IsNullOrWhiteSpace(remote))
             throw new ArgumentException("--remote is required");
         if (string.IsNullOrWhiteSpace(token))
-            throw new ArgumentException("--token is required (bound into E2E session keys; not sent on HTTP by default)");
+            throw new ArgumentException("--token is required (bound into E2E session keys; never sent on HTTP)");
 
         if (!Uri.TryCreate(server, UriKind.Absolute, out var uri) ||
             (uri.Scheme != "ws" && uri.Scheme != "wss"))
@@ -152,9 +144,6 @@ internal static class App
         {
             Server = uri,
             Token = token,
-            SendHttpToken = sendHttpToken,
-            TokenHeader = tokenHeader,
-            TokenInQuery = tokenInQuery,
             Local = local!,
             Remote = remote,
             Reconnect = reconnect,
@@ -188,11 +177,7 @@ Usage:
 
 Options:
   --server, -s URL          WebSocket endpoint (ws:// or wss://)          [required]
-  --token, -t VALUE         Shared secret (E2E KDF binder)                [required]
-                            NOT placed on HTTP by default (no header/query)
-  --http-token              Also send token on HTTP upgrade (legacy dual-gate)
-  --token-header NAME       With --http-token: header name                [default: X-Api-Key]
-  --token-in-query          With --http-token: use query string (logged — avoid)
+  --token, -t VALUE         Shared secret (E2E KDF only — never on HTTP)  [required]
   --local, -l HOST:PORT     Local listen address (port-only => 127.0.0.1) [required]
   --remote, -r HOST:PORT    Target on the server host                     [default: 127.0.0.1:22]
   --reconnect BOOL          Retry WS connect if handshake fails           [default: true]
@@ -205,8 +190,11 @@ Options:
   --quiet, -q               Warnings and errors only
   --help, -h                Show this help
 
+Auth model:
+  Token is mixed into the E2E session key derivation only.
+  The HTTP WebSocket upgrade carries no secret (no header / query / bearer).
+
 Example (SSH via tunnel):
-  # token stays out of HTTP headers / WAF logs — bound into E2E session keys only
   veil client -s wss://api.example.com/api/v1/stream -t $VEIL_TOKEN -l 2222 -r 127.0.0.1:22
   ssh -p 2222 user@127.0.0.1
 """);

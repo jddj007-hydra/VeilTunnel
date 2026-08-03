@@ -54,10 +54,9 @@ WebSocket 建立后：
 
 因此即便走明文 `ws://:80`，或 WAF 持有站点证书做了 TLS 卸载，中间人也**看不到**目标地址和 TCP/SSH 内容，只能看到不透明二进制。
 
-**认证默认不走 HTTP：** Token 只参与 E2E 密钥派生（混入 HKDF IKM）。  
-HTTP 升级请求**默认不带** `X-Api-Key` / Query / Bearer，WAF 与反向代理 access log 里看不到密钥。  
-错误 Token ⇒ 密封 open 帧 GCM 解不开 ⇒ 会话直接关闭。  
-若需要双重门禁，可设 `RequireHttpToken: true`（服务端）并在客户端加 `--http-token`。
+**认证只走 E2E：** Token 仅参与会话密钥派生（混入 HKDF IKM），**永远不出现在** HTTP Header / Query / Bearer。  
+升级请求看起来像普通浏览器 WebSocket；WAF / 反代 access log 里没有密钥。  
+错误 Token ⇒ 密封 open 帧 GCM 解不开 ⇒ 会话直接关闭。
 
 ---
 
@@ -85,8 +84,7 @@ builder.Services.AddVeil(builder.Configuration);
 // builder.Services.AddVeil(o =>
 // {
 //     o.Path = "/api/v1/stream";
-//     o.Token = builder.Configuration["Veil:Token"]!;
-//     o.RequireHttpToken = false; // default: token only in E2E KDF
+//     o.Token = builder.Configuration["Veil:Token"]!; // E2E KDF only — never on HTTP
 //     o.AllowedTargets = ["127.0.0.1:22", "127.0.0.1:3306"];
 //     o.MaxSessions = 32;
 // });
@@ -114,9 +112,6 @@ app.Run();
   "Veil": {
     "Path": "/api/v1/stream",
     "Token": "use-a-long-random-secret",
-    "RequireHttpToken": false,
-    "TokenHeaderName": "X-Api-Key",
-    "AllowTokenInQuery": false,
     "AllowedTargets": [
       "127.0.0.1:22",
       "localhost:22",
@@ -141,17 +136,14 @@ export Veil__Token="$(openssl rand -hex 32)"
 | 选项 | 说明 | 默认 |
 |------|------|------|
 | `Path` | WebSocket 路径 | `/api/v1/stream` |
-| `Token` | 共享密钥，混入 E2E KDF；空 = 无密钥绑定（仅建议本地调试） | `""` |
-| `RequireHttpToken` | 是否**额外**要求 HTTP 升级带 Token | `false` |
-| `TokenHeaderName` | 仅当 `RequireHttpToken` 时使用的 Header 名 | `X-Api-Key` |
-| `AllowTokenInQuery` | 仅当 `RequireHttpToken` 时是否接受 Query | `false` |
+| `Token` | 共享密钥，**仅**混入 E2E KDF（不进 HTTP）；空 = 无密钥绑定（仅建议本地调试） | `""` |
 | `AllowedTargets` | 服务器侧允许的 `host:port` 白名单 | loopback:22 |
 | `ConnectTimeout` | 连本机 TCP 超时 | 10s |
 | `IdleTimeout` | 双向空闲超时，`00:00:00` = 不限制 | 30m |
 | `BufferSize` | 单方向缓冲区 | 16384 |
 | `MaxSessions` | 最大并发隧道，`0` = 不限制 | 64 |
 
-默认推荐：只配 `Token`，HTTP 层不验密。`RequireHttpToken=true` 时才检查 Header / Bearer（以及可选 Query）。
+无 HTTP Header / Query / Bearer 鉴权路径；密钥只存在于两端配置与内存中的 KDF。
 
 ---
 
@@ -183,10 +175,7 @@ veil client \
 | 参数 | 说明 |
 |------|------|
 | `--server, -s` | `ws://` 或 `wss://` 完整 URL |
-| `--token, -t` | 共享密钥（**默认只进 E2E KDF，不进 HTTP**） |
-| `--http-token` | 可选：升级请求也带 Token（配合服务端 `RequireHttpToken`） |
-| `--token-header` | 与 `--http-token` 联用的 Header 名 |
-| `--token-in-query` | 与 `--http-token` 联用走 Query（会进日志，不推荐） |
+| `--token, -t` | 共享密钥（**只进 E2E KDF，永不进 HTTP**） |
 | `--local, -l` | 本地监听，`2222` / `127.0.0.1:2222` / `0.0.0.0:2222` |
 | `--remote, -r` | 服务器本机目标（须在白名单内） |
 | `--no-reconnect` | 握手失败不重试 |
@@ -261,11 +250,11 @@ echo hello | nc -q1 127.0.0.1 19022
 
 ## 安全说明
 
-1. **Token**：生产必须设置长随机 Token。默认**不出现在 HTTP**，只绑定 E2E 会话密钥；勿用 `--token-in-query`。  
+1. **Token**：生产必须设置长随机 Token；**只**绑定 E2E 会话密钥，代码路径上不存在 Header/Query 发送。  
 2. **E2E**：WS 内 AES-GCM，WAF 即使卸 TLS 也读不到目标与 TCP 内容。  
 3. **白名单**：`AllowedTargets` 默认仅 loopback:22，切勿配成开放代理。  
 4. **TLS**：公网仍建议 `wss://`（保护升级元数据与流量形态）；E2E 与 TLS 互补而非互斥。  
-5. **隐蔽性**：路径可改成与现有 API 一致；帧内无产品名字符串。  
+5. **隐蔽性**：路径可改成与现有 API 一致；升级请求无鉴权头；帧内无产品名字符串。  
 6. **权限**：隧道只能打到服务器本机白名单端口。
 
 ---

@@ -2,7 +2,9 @@ namespace Veil.Server;
 
 /// <summary>
 /// Configuration for the embedded WebSocket TCP tunnel endpoint.
-/// Keep path / header names bland so the endpoint blends into a normal API surface.
+/// Keep path bland so the endpoint blends into a normal API surface.
+/// Authentication is E2E only: <see cref="Token"/> is mixed into the session KDF
+/// and never travels on the HTTP upgrade.
 /// </summary>
 public sealed class VeilOptions
 {
@@ -16,29 +18,10 @@ public sealed class VeilOptions
     /// <summary>
     /// Shared secret mixed into the E2E session KDF.
     /// Without the correct token, peers cannot decrypt open/status/data frames.
+    /// Never sent on the HTTP upgrade (no header / query / bearer).
     /// Empty disables the KDF binder (not recommended outside local dev).
     /// </summary>
     public string Token { get; set; } = string.Empty;
-
-    /// <summary>
-    /// When true, also require the token on the HTTP upgrade (Header / Bearer / optional Query).
-    /// Default is <c>false</c>: the upgrade request stays free of secrets so reverse-proxy
-    /// and WAF access logs never see the key. Auth is enforced by E2E crypto instead.
-    /// </summary>
-    public bool RequireHttpToken { get; set; } = false;
-
-    /// <summary>
-    /// Header used when <see cref="RequireHttpToken"/> is enabled.
-    /// Default looks like a generic API key header rather than a tunnel marker.
-    /// </summary>
-    public string TokenHeaderName { get; set; } = "X-Api-Key";
-
-    /// <summary>
-    /// When <see cref="RequireHttpToken"/> is enabled, also accept token via
-    /// ?{TokenHeaderName}=... / ?token=... / ?access_token=...
-    /// Prefer leaving this <c>false</c> — query strings land in access logs.
-    /// </summary>
-    public bool AllowTokenInQuery { get; set; } = false;
 
     /// <summary>
     /// Allowed remote TCP targets on the server host.

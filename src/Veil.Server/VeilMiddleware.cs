@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
-using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -11,6 +10,7 @@ namespace Veil.Server;
 /// <summary>
 /// ASP.NET Core middleware that hosts the tunnel WebSocket endpoint.
 /// Non-matching paths fall through to the rest of the pipeline unchanged.
+/// Auth is E2E only (token bound into session KDF) — HTTP upgrade carries no secret.
 /// </summary>
 public sealed class VeilMiddleware
 {
@@ -70,14 +70,6 @@ public sealed class VeilMiddleware
 
         var clientIp = GetClientIp(context);
 
-        // HTTP-layer token is optional. Default auth is E2E (token bound into session KDF).
-        if (opts.RequireHttpToken && !IsHttpAuthorized(context, opts))
-        {
-            _logger.LogWarning("Unauthorized HTTP upgrade from {IP}", clientIp);
-            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            return;
-        }
-
         var sessionId = ShortId();
         if (!_gate.TryEnter(sessionId, opts.MaxSessions))
         {
@@ -89,6 +81,7 @@ public sealed class VeilMiddleware
         WebSocket? ws = null;
         try
         {
+            // Accept without inspecting Authorization / custom API-key headers.
             ws = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
             _logger.LogInformation(
                 "[{Id}] WebSocket accepted from {IP}",
@@ -129,7 +122,6 @@ public sealed class VeilMiddleware
         if (remote is not null && !IPAddress.IsLoopback(remote))
             return remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4().ToString() : remote.ToString();
 
-        // X-Real-IP (single address) — what our nginx snippet sets.
         if (context.Request.Headers.TryGetValue("X-Real-IP", out var realIp))
         {
             var v = realIp.FirstOrDefault()?.Trim();
@@ -137,7 +129,6 @@ public sealed class VeilMiddleware
                 return v;
         }
 
-        // X-Forwarded-For: client, proxy1, proxy2 — take the left-most.
         if (context.Request.Headers.TryGetValue("X-Forwarded-For", out var xff))
         {
             var raw = xff.FirstOrDefault();
@@ -160,66 +151,11 @@ public sealed class VeilMiddleware
         if (string.IsNullOrWhiteSpace(configured))
             return false;
 
-        // Normalize trailing slashes so /api/v1/stream and /api/v1/stream/ both match.
         var a = requestPath.Value?.TrimEnd('/') ?? string.Empty;
         var b = configured.TrimEnd('/');
         if (b.Length == 0)
             b = "/";
         return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// Optional HTTP upgrade gate. Off by default — secrets stay out of proxy/WAF logs.
-    /// </summary>
-    private static bool IsHttpAuthorized(HttpContext context, VeilOptions opts)
-    {
-        if (string.IsNullOrEmpty(opts.Token))
-            return true;
-
-        string? provided = null;
-
-        if (context.Request.Headers.TryGetValue(opts.TokenHeaderName, out var headerVals))
-            provided = headerVals.FirstOrDefault();
-
-        if (string.IsNullOrEmpty(provided) &&
-            context.Request.Headers.TryGetValue("Authorization", out var authVals))
-        {
-            var auth = authVals.FirstOrDefault();
-            if (!string.IsNullOrEmpty(auth) &&
-                auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-            {
-                provided = auth["Bearer ".Length..].Trim();
-            }
-        }
-
-        if (string.IsNullOrEmpty(provided) && opts.AllowTokenInQuery)
-        {
-            if (context.Request.Query.TryGetValue(opts.TokenHeaderName, out var q1))
-                provided = q1.FirstOrDefault();
-            else if (context.Request.Query.TryGetValue("token", out var q2))
-                provided = q2.FirstOrDefault();
-            else if (context.Request.Query.TryGetValue("access_token", out var q3))
-                provided = q3.FirstOrDefault();
-        }
-
-        if (string.IsNullOrEmpty(provided))
-            return false;
-
-        return FixedTimeEquals(provided, opts.Token);
-    }
-
-    private static bool FixedTimeEquals(string a, string b)
-    {
-        var ba = Encoding.UTF8.GetBytes(a);
-        var bb = Encoding.UTF8.GetBytes(b);
-        if (ba.Length != bb.Length)
-        {
-            // Still run a compare to reduce timing signal on length.
-            CryptographicOperations.FixedTimeEquals(ba, ba);
-            return false;
-        }
-
-        return CryptographicOperations.FixedTimeEquals(ba, bb);
     }
 
     private static string ShortId()

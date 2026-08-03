@@ -72,15 +72,14 @@ internal sealed class TunnelClient
                 appCt.ThrowIfCancellationRequested();
 
                 using var ws = CreateWebSocket();
-                var uri = BuildUri();
                 SessionCrypto? crypto = null;
 
                 try
                 {
                     using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(appCt);
                     connectCts.CancelAfter(_opt.ConnectTimeout);
-                    _log.Debug($"connecting WS {uri.GetLeftPart(UriPartial.Path)}");
-                    await ws.ConnectAsync(uri, connectCts.Token).ConfigureAwait(false);
+                    _log.Debug($"connecting WS {_opt.Server.GetLeftPart(UriPartial.Path)}");
+                    await ws.ConnectAsync(_opt.Server, connectCts.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -233,11 +232,8 @@ internal sealed class TunnelClient
         var ws = new ClientWebSocket();
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
 
-        // Default: do NOT put the token on the HTTP upgrade (avoids WAF/proxy logs).
-        // E2E KDF already binds the token. Opt-in only when server.RequireHttpToken=true.
-        if (_opt.SendHttpToken && !string.IsNullOrEmpty(_opt.Token) && !_opt.TokenInQuery)
-            ws.Options.SetRequestHeader(_opt.TokenHeader, _opt.Token);
-
+        // Token is never placed on the HTTP upgrade — only mixed into E2E KDF locally.
+        // Upgrade looks like a generic browser WebSocket (UA only).
         ws.Options.SetRequestHeader("User-Agent", "Mozilla/5.0");
 
         if (_opt.Insecure)
@@ -246,20 +242,6 @@ internal sealed class TunnelClient
         }
 
         return ws;
-    }
-
-    private Uri BuildUri()
-    {
-        // Query token is opt-in and discouraged (access logs).
-        if (!_opt.SendHttpToken || string.IsNullOrEmpty(_opt.Token) || !_opt.TokenInQuery)
-            return _opt.Server;
-
-        var ub = new UriBuilder(_opt.Server);
-        var q = string.IsNullOrEmpty(ub.Query) ? "" : ub.Query.TrimStart('?') + "&";
-        var key = Uri.EscapeDataString(_opt.TokenHeader);
-        var val = Uri.EscapeDataString(_opt.Token);
-        ub.Query = $"{q}{key}={val}";
-        return ub.Uri;
     }
 
     private async Task DelayReconnect(CancellationToken ct)
