@@ -2,12 +2,42 @@
 
 轻量级 .NET WebSocket ↔ TCP 隧道。
 
-- **Server**：可嵌入现有 ASP.NET Core WebAPI 的 Middleware / Minimal API Endpoint  
-- **Client**：独立控制台，本地端口经 WebSocket 转发到服务器本机 TCP（典型：`127.0.0.1:22`）
+- **Server（NuGet：`Veil.Server`）**：可嵌入 ASP.NET Core 的 Middleware / Endpoint  
+- **Client**：独立控制台 `veil`，本地端口经 WebSocket 转到服务器本机 TCP（典型 `127.0.0.1:22`）  
+- **三种产品形态 A / B / C**：按运维需要选，不必一上来上最重的
 
-设计参考 [Chisel](https://github.com/jpillora/chisel)（客户端主动连入 + 端口转发）与 [WSTunnel](https://github.com/erebe/wstunnel) / ASP.NET Core 嵌入式 Endpoint 思路，但协议与路径刻意保持普通 API 外观，避免明显产品指纹。
+设计参考 [Chisel](https://github.com/jpillora/chisel) 与 [WSTunnel](https://github.com/erebe/wstunnel)，协议与路径刻意保持普通 API 外观。
 
 > 仅用于你拥有或已获授权的主机。默认白名单只允许回环地址上的目标端口。
+
+---
+
+## 三种产品形态（A / B / C）
+
+三种都是一等公民，按场景选，不强制 C。
+
+| 形态 | 是什么 | 样例 / 交付物 | 重启 WebAPI | 重启 nginx | 复杂度 |
+|------|--------|---------------|-------------|------------|--------|
+| **A. 嵌入 Embed** | Veil 进业务 WebAPI 同进程 | `Veil.Server` NuGet + `Veil.Demo` | **断隧道** | 视拓扑 | 最低 |
+| **B. 侧车 Sidecar** | 独立小进程只跑 Veil，**另端口**；网站仍走原 nginx | 用 `Veil.Server` 自建空宿主，或裁剪 Demo | 不断 | 隧道不经 nginx 则不断 | 中 |
+| **C. Edge 在前** | Edge 做对外入口：隧道 + 反代到 nginx/API | `Veil.Edge` + `Veil.Backend` | 不断 | **不断**（WS 不经 nginx） | 最高 |
+
+**怎么选：**
+
+- 只是试玩 / 能接受掉线再连 → **A**  
+- 要发版不断 SSH，又不想动整站入口 → **B**（运维口独立端口，防火墙收紧）  
+- 要单一域名入口、证书/站点都经边缘 → **C**
+
+**原则：** 隧道进程的生命周期，必须长于你要用它去重启的那个进程。  
+A 的生命线 = WebAPI；B/C 的生命线 = 侧车 / Edge（少动）。
+
+```
+A:  Client ──WS──► WebAPI(+Veil) ──TCP──► sshd
+B:  Client ──WS──► Veil侧车:port ──TCP──► sshd
+    Browser ─────► nginx ──► WebAPI          （互不干扰）
+C:  Client ──WS──► Edge ──TCP──► sshd
+    Browser ─────► Edge ──► nginx ──► WebAPI
+```
 
 ---
 
@@ -17,23 +47,16 @@
 VeilTunnel/
 ├── Veil.sln
 ├── README.md
+├── LICENSE
+├── scripts/pack.sh           # 打包 Veil.Server.nupkg
 ├── src/
-│   ├── Veil.Server/          # 可嵌入的 ASP.NET Core 库
-│   │   ├── VeilOptions.cs
-│   │   ├── Protocol.cs
-│   │   ├── TunnelSession.cs
-│   │   ├── VeilSessionGate.cs
-│   │   ├── VeilMiddleware.cs
-│   │   └── VeilExtensions.cs
-│   └── Veil.Client/          # 控制台客户端 (输出 veil)
-│       ├── Program.cs
-│       ├── TunnelClient.cs
-│       ├── Protocol.cs
-│       └── ...
+│   ├── Veil.Server/          # NuGet 库（A/B/C 共用）
+│   └── Veil.Client/          # 控制台 veil
 └── samples/
-    └── Veil.Demo/            # 最小宿主示例
-        ├── Program.cs
-        └── appsettings.json
+    ├── Veil.Demo/            # A：嵌入 quickstart
+    ├── Veil.Edge/            # C：长寿入口 + 反代
+    │   └── deploy/
+    └── Veil.Backend/         # C：可重启业务样例
 ```
 
 ---
@@ -60,33 +83,44 @@ WebSocket 建立后：
 
 ---
 
-## 服务器端：嵌入现有 WebAPI
+## 形态 A：嵌入 WebAPI（NuGet）
 
-### 1. 引用项目
+同进程最简单。适合本地、或「断线可接受」的维护。
+
+### 安装
+
+**NuGet（推荐）：**
+
+```bash
+# 从 nuget.org（发布后）
+dotnet add package Veil.Server
+
+# 或本地打包
+./scripts/pack.sh
+dotnet nuget add source "$(pwd)/artifacts/nuget" --name veil-local
+dotnet add package Veil.Server --source veil-local
+```
+
+**项目引用 / 源码：**
 
 ```bash
 dotnet add YourWebApi.csproj reference path/to/Veil.Server/Veil.Server.csproj
 ```
 
-或直接把 `src/Veil.Server` 下源码复制进解决方案。
-
-### 2. `Program.cs`
+### `Program.cs`
 
 ```csharp
 using Veil.Server;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// 从配置绑定
 builder.Services.AddVeil(builder.Configuration);
-
-// 或代码配置：
+// 或：
 // builder.Services.AddVeil(o =>
 // {
 //     o.Path = "/api/v1/stream";
-//     o.Token = builder.Configuration["Veil:Token"]!; // E2E KDF only — never on HTTP
+//     o.Token = builder.Configuration["Veil:Token"]!; // 仅 E2E KDF
 //     o.AllowedTargets = ["127.0.0.1:22", "127.0.0.1:3306"];
-//     o.MaxSessions = 32;
 // });
 
 var app = builder.Build();
@@ -96,16 +130,15 @@ app.UseWebSockets(new WebSocketOptions
     KeepAliveInterval = TimeSpan.FromSeconds(30)
 });
 
-// 二选一：
-app.UseVeil();          // Middleware，路径 = Veil:Path
-// app.MapVeil();       // Minimal API Endpoint
-// app.MapVeil("/internal/sync"); // 自定义路径
+app.UseVeil();            // Middleware，路径 = Veil:Path
+// app.MapVeil();         // 或 Minimal API
+// app.MapVeil("/internal/sync");
 
-app.MapControllers();   // 你的其它 API
+app.MapControllers();
 app.Run();
 ```
 
-### 3. `appsettings.json`
+### `appsettings.json`
 
 ```json
 {
@@ -125,8 +158,6 @@ app.Run();
 }
 ```
 
-生产环境请用环境变量 / Secret 注入 Token，例如：
-
 ```bash
 export Veil__Token="$(openssl rand -hex 32)"
 ```
@@ -136,14 +167,188 @@ export Veil__Token="$(openssl rand -hex 32)"
 | 选项 | 说明 | 默认 |
 |------|------|------|
 | `Path` | WebSocket 路径 | `/api/v1/stream` |
-| `Token` | 共享密钥，**仅**混入 E2E KDF（不进 HTTP）；空 = 无密钥绑定（仅建议本地调试） | `""` |
-| `AllowedTargets` | 服务器侧允许的 `host:port` 白名单 | loopback:22 |
+| `Token` | 共享密钥，**仅**混入 E2E KDF（不进 HTTP） | `""` |
+| `AllowedTargets` | 本机 `host:port` 白名单 | loopback:22 |
 | `ConnectTimeout` | 连本机 TCP 超时 | 10s |
 | `IdleTimeout` | 双向空闲超时，`00:00:00` = 不限制 | 30m |
 | `BufferSize` | 单方向缓冲区 | 16384 |
-| `MaxSessions` | 最大并发隧道，`0` = 不限制 | 64 |
+| `MaxSessions` | 最大并发，`0` = 不限制 | 64 |
 
-无 HTTP Header / Query / Bearer 鉴权路径；密钥只存在于两端配置与内存中的 KDF。
+### 代价
+
+`systemctl restart webapi` = **当前隧道与 SSH 全部断开**。  
+经隧道发版时：改完退出 → 外面发版 → client 重连再 ssh；或改用 **B / C**。
+
+样例：`samples/Veil.Demo`。
+
+---
+
+## 形态 B：侧车独立端口
+
+隧道跑在**另一个常驻进程**，业务 WebAPI 随便重启；网站继续走原来的 nginx，**不必**把整站接到 Edge 后。
+
+```
+veil client ──► :18090 Veil 小宿主 ──► 127.0.0.1:22
+浏览器     ──► :80    nginx        ──► WebAPI
+```
+
+### 何时选 B
+
+- 要「发版不断 SSH」  
+- 接受运维口是**独立端口**（防火墙 / 安全组只放行自己）  
+- 不想维护 YARP、Host、`server_name`、整站反代  
+
+### 最小宿主
+
+仍用 **`Veil.Server` 同一个 NuGet**，空站只挂 Veil（与 Demo 类似，不写业务 API）：
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddVeil(builder.Configuration);
+var app = builder.Build();
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
+app.UseVeil();
+app.Run(); // 例如 ASPNETCORE_URLS=http://0.0.0.0:18090
+```
+
+systemd：`Restart=always`，与 `webapi.service` 分离。客户端：
+
+```bash
+veil client -s ws://server:18090/api/v1/stream -t "$VEIL_TOKEN" -l 2222 -r 127.0.0.1:22
+```
+
+### 注意
+
+- 侧车进程是生命线，少重启。  
+- **不要**再把侧车挂到会 `restart` 的公网 nginx 后面还当唯一通道；B 的价值就是隧道**旁路**网站入口。  
+- 端口务必防火墙收紧；Token 与白名单照旧。
+
+---
+
+## 形态 C：Edge 在前
+
+对外统一入口：隧道在 Edge 终结（不经 nginx），其它 HTTP 反代到本机 nginx 或 Backend。
+
+### 何时选 C
+
+- 要**同一域名 / 证书**进站  
+- nginx 与 WebAPI 都要能 restart，隧道还在  
+- 能接受 Host 转发、`UpstreamUrl`、真 IP 透传等配置  
+
+### 生产架构
+
+```
+Client / veil CLI
+        │  :443（TLS 在 Edge 或云 LB）
+        ▼
+┌────────────────────────────────────┐
+│  Veil.Edge（长寿）                  │
+│  UseVeil → 本机 TCP（如 :22）       │  ← 隧道不经 nginx
+│  其它 HTTP → YARP → 本机 nginx     │
+└────────────────┬───────────────────┘
+                 ▼
+┌────────────────────────────────────┐
+│  Nginx（仅 127.0.0.1，可 restart）   │
+│  /     → 前端静态                   │
+│  /api/ → WebAPI                    │
+│  透传 XFF（勿用 $remote_addr 覆盖）  │
+└────────────────┬───────────────────┘
+                 ▼
+           WebAPI（可 restart）
+```
+
+要点：
+
+1. **Veil:Path** 由 Edge 本地处理，不要再给 nginx 写隧道专用 location。  
+2. 内网 nginx 的 `/` 与 `/api/` 分流照旧。  
+3. 生命线只有 Edge；日常只 `restart` Backend / nginx。
+
+### 本地双进程演示（无 nginx）
+
+```bash
+# 终端 A — 可重启的业务 API
+dotnet run --project samples/Veil.Backend --urls http://127.0.0.1:5081
+
+# 终端 B — 入口 + 隧道（UpstreamUrl 默认指向 5081）
+dotnet run --project samples/Veil.Edge --urls http://127.0.0.1:5080
+
+curl -s http://127.0.0.1:5080/api/v1/hello
+curl -s http://127.0.0.1:5080/whoami \
+  -H 'X-Forwarded-For: 203.0.113.10' \
+  -H 'X-Real-IP: 203.0.113.10'
+# 期望 remoteIp == 203.0.113.10
+
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5080/api/v1/stream  # 400
+
+export VEIL_TOKEN=dev-change-me
+dotnet run --project src/Veil.Client -- client \
+  -s ws://127.0.0.1:5080/api/v1/stream \
+  -t "$VEIL_TOKEN" -l 2222 -r 127.0.0.1:22
+```
+
+手测：只停 Backend → Edge 上 WS 仍在；HTTP 会短暂 502。
+
+### 真实客户端 IP（WebAPI）
+
+Edge **SET** `X-Forwarded-For` / `X-Real-IP` / `X-Forwarded-Proto` 为已解析客户端 IP。  
+下游 `ForwardLimit = 1` + 信任 loopback。
+
+经内网 nginx 时**必须透传**（见 `samples/Veil.Edge/deploy/nginx.example.conf`）：
+
+```nginx
+proxy_set_header X-Real-IP         $http_x_real_ip;
+proxy_set_header X-Forwarded-For   $http_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+# 错误：X-Real-IP $remote_addr  → WebAPI 全是 127.0.0.1
+```
+
+### Edge 配置
+
+| 选项 | 说明 | 本地默认 |
+|------|------|----------|
+| `Veil:*` | 与 A 相同 | 同 Demo |
+| `Edge:UpstreamUrl` | 非隧道上游 | `http://127.0.0.1:5081/` |
+| `Edge:PathRemovePrefix` | 去前缀，空=透传 | `""` |
+| `Edge:UpstreamHost` | 强制上游 Host（`server_name`）；空=客户端 Host | `""` |
+| `Edge:StripHostPort` | 去掉客户端 Host 的 `:端口` | `true` |
+
+```bash
+export Veil__Token="$(openssl rand -hex 32)"
+export Edge__UpstreamUrl="http://127.0.0.1:80/"
+# export Edge__UpstreamHost="app.example.com"
+```
+
+nginx **不同 listen 端口**的站点不能单靠 Host 区分，需不同 `UpstreamUrl`（如 `:80` vs `:8088`）。
+
+### systemd / TLS
+
+- 单元示例：`samples/Veil.Edge/deploy/veil-edge.service`、`veil-backend.service`  
+- 日常：`systemctl restart veil-backend`；少动 `veil-edge`  
+- TLS：云 LB 终结，或 Kestrel 证书；内网 nginx 只绑 loopback  
+
+样例：`samples/Veil.Edge`、`samples/Veil.Backend`。
+
+---
+
+## 打包 NuGet（Veil.Server）
+
+```bash
+./scripts/pack.sh
+# 或指定版本
+VERSION=1.0.1 ./scripts/pack.sh
+
+# 输出
+ls artifacts/nuget/Veil.Server.*.nupkg
+```
+
+推到 nuget.org（需 API Key）：
+
+```bash
+dotnet nuget push artifacts/nuget/Veil.Server.*.nupkg --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+```
+
+库本身**零额外 PackageReference**，仅 `FrameworkReference` → `Microsoft.AspNetCore.App`。  
+Client / Edge 样例不打进此包。
 
 ---
 
@@ -182,7 +387,7 @@ veil client \
 | `--insecure, -k` | 跳过 TLS 证书校验（仅开发） |
 | `-v` / `-q` | 详细 / 安静日志 |
 
-### SSH 示例
+### SSH 示例（嵌入 Demo）
 
 ```bash
 # 1) 服务器：跑带 Veil 的 WebAPI（22 不对外暴露）
@@ -200,24 +405,35 @@ export VEIL_TOKEN=dev-change-me
 ssh -p 2222 youruser@127.0.0.1
 ```
 
-经反向代理（Nginx）时，记得开启 WebSocket 升级：
+形态 B/C 只改 `--server` 的主机与端口；协议与参数相同。
+
+### 形态 A + 外置 nginx（可选）
+
+仅当 **A 嵌入** 且 nginx 对外反代 WebAPI 时，需要 WebSocket 升级。可用整段 API 前缀（避免单独挖隧道 location）：
 
 ```nginx
-location = /api/v1/stream {
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+location /api/ {
     proxy_pass         http://127.0.0.1:18080;
     proxy_http_version 1.1;
     proxy_set_header   Upgrade $http_upgrade;
-    proxy_set_header   Connection "upgrade";
+    proxy_set_header   Connection $connection_upgrade;
     proxy_set_header   Host $host;
     proxy_set_header   X-Real-IP $remote_addr;
     proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header   X-Forwarded-Proto $scheme;
-    # Token 默认不在 HTTP 头里，无需转发 X-Api-Key
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
     proxy_buffering    off;
 }
 ```
+
+形态 B：隧道走侧车端口，一般**不必**经此 nginx。  
+形态 C：对外不需要隧道 location；内网 nginx 见 `samples/Veil.Edge/deploy/nginx.example.conf`。
 
 ---
 
@@ -255,18 +471,21 @@ echo hello | nc -q1 127.0.0.1 19022
 3. **白名单**：`AllowedTargets` 默认仅 loopback:22，切勿配成开放代理。  
 4. **TLS**：公网仍建议 `wss://`（保护升级元数据与流量形态）；E2E 与 TLS 互补而非互斥。  
 5. **隐蔽性**：路径可改成与现有 API 一致；升级请求无鉴权头；帧内无产品名字符串。  
-6. **权限**：隧道只能打到服务器本机白名单端口。
+6. **权限**：隧道只能打到服务器本机白名单端口。  
+7. **进程分离**：B 侧车端口防火墙收紧；C 的 Backend / 内网 nginx 绑 loopback，仅 Edge（或 LB→Edge）对外。
 
 ---
 
 ## 依赖与目标框架
 
 - .NET 8（也可用 .NET 9 改 `TargetFramework`）
-- Server：仅 `FrameworkReference` → `Microsoft.AspNetCore.App`，无额外 NuGet
+- **Veil.Server**（NuGet）：仅 `FrameworkReference` → `Microsoft.AspNetCore.App`，无额外包依赖
 - Client：仅 BCL（`ClientWebSocket` / `TcpListener`）
+- Edge 样例：额外引用 `Yarp.ReverseProxy`（**仅 sample**，不进入 Server 包）
+- Backend 样例：纯 ASP.NET Core，无 Veil 引用
 
 ---
 
 ## License
 
-MIT（按需自行添加 `LICENSE` 文件）
+MIT — 见根目录 [`LICENSE`](LICENSE)。
