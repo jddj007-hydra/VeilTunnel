@@ -1,0 +1,28 @@
+[Unit]
+Description=Veil sample / app WebAPI (restartable; behind Edge or nginx)
+After=network.target
+
+[Service]
+Type=simple
+User=veil
+Group=veil
+WorkingDirectory=/opt/veil/backend
+ExecStart=/usr/bin/dotnet /opt/veil/backend/Veil.Backend.dll
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=30
+SyslogIdentifier=veil-backend
+
+# Loopback only — never expose publicly when Edge (or nginx) is the entrance
+Environment=ASPNETCORE_URLS=http://127.0.0.1:8081
+Environment=ASPNETCORE_ENVIRONMENT=Production
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+
+# Daily deploys: systemctl restart veil-backend
+# Active Veil tunnels on veil-edge stay up.

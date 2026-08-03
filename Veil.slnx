@@ -2,4 +2,6 @@
   <Project Path="src/Veil.Server/Veil.Server.csproj" />
   <Project Path="src/Veil.Client/Veil.Client.csproj" />
   <Project Path="samples/Veil.Demo/Veil.Demo.csproj" />
+  <Project Path="samples/Veil.Edge/Veil.Edge.csproj" />
+  <Project Path="samples/Veil.Backend/Veil.Backend.csproj" />
 </Solution>

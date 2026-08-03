@@ -1,0 +1,42 @@
+[Unit]
+Description=Veil.Edge gateway (tunnel + reverse proxy)
+After=network.target
+# Optional: wait for internal nginx when UpstreamUrl points at it
+# After=network.target nginx.service
+# Wants=nginx.service
+
+[Service]
+Type=simple
+User=veil
+Group=veil
+WorkingDirectory=/opt/veil/edge
+ExecStart=/usr/bin/dotnet /opt/veil/edge/Veil.Edge.dll
+Restart=always
+RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=30
+SyslogIdentifier=veil-edge
+
+# Bind: public or behind cloud LB. Example HTTP behind LB:
+Environment=ASPNETCORE_URLS=http://0.0.0.0:8080
+Environment=ASPNETCORE_ENVIRONMENT=Production
+
+# Shared tunnel secret (E2E KDF only — never on HTTP)
+Environment=Veil__Token=change-me-to-a-long-random-secret
+
+# Production: point at loopback nginx. Local demo uses Backend :5081 instead.
+Environment=Edge__UpstreamUrl=http://127.0.0.1:80/
+
+# Host for nginx server_name. Empty = client Host (StripHostPort drops :port).
+# Environment=Edge__UpstreamHost=app.example.com
+Environment=Edge__StripHostPort=true
+
+# Optional path trim when upstream expects different prefix
+# Environment=Edge__PathRemovePrefix=
+
+# Harden a bit
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

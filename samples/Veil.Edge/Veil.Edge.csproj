@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Veil.Edge</RootNamespace>
+    <Description>Long-lived edge gateway: Veil tunnel + reverse proxy to upstream</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Veil.Server\Veil.Server.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Sample-only. Veil.Server stays FrameworkReference-only (zero extra NuGet). -->
+    <PackageReference Include="Yarp.ReverseProxy" Version="2.3.0" />
+  </ItemGroup>
+
+</Project>
