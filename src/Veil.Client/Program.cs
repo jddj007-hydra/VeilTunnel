@@ -4,36 +4,56 @@ return await App.RunAsync(args).ConfigureAwait(false);
 
 internal static class App
 {
-    private static readonly CancellationTokenSource Shutdown = new();
-
     public static async Task<int> RunAsync(string[] args)
     {
-        if (args.Length == 0 || HasFlag(args, "-h", "--help", "help"))
-        {
-            PrintHelp();
-            return HasFlag(args, "-h", "--help", "help") ? 0 : 1;
-        }
+        ServiceManager.ApplyIoRedirect();
+        ServiceManager.RegisterShutdownSignals();
+
+        var asConfigCmd = InvokedAs("veil_c");
 
         // Allow both `veil client ...` and `veil ...`
-        var a = args;
-        if (a.Length > 0 && a[0].Equals("client", StringComparison.OrdinalIgnoreCase))
-            a = a[1..];
+        if (args.Length > 0 && args[0].Equals("client", StringComparison.OrdinalIgnoreCase))
+            args = args[1..];
 
         try
         {
-            var opt = Parse(a);
-            var log = new Log(opt.LogLevel);
+            var cli = CliState.Parse(args);
+            var verb = cli.Positionals.Count > 0 ? cli.Positionals[0] : null;
 
-            Console.CancelKeyPress += (_, e) =>
+            if (cli.Help || EqualsCmd(verb, "help"))
             {
-                e.Cancel = true;
-                log.Info("shutting down…");
-                Shutdown.Cancel();
-            };
+                PrintHelp();
+                return 0;
+            }
 
-            var client = new TunnelClient(opt, log);
-            await client.RunAsync(Shutdown.Token).ConfigureAwait(false);
-            return 0;
+            if (EqualsCmd(verb, "list") || EqualsCmd(verb, "ls") || EqualsCmd(verb, "nodes"))
+                return CmdList(cli);
+
+            if (EqualsCmd(verb, "init"))
+                return CmdInit(cli);
+
+            if (EqualsCmd(verb, "service") || EqualsCmd(verb, "svc"))
+                return ServiceManager.Run(cli);
+
+            if (EqualsCmd(verb, "start"))
+            {
+                if (cli.Node is null && cli.Positionals.Count > 1)
+                    cli.Node = cli.Positionals[1];
+                return await StartAsync(cli, requireConfig: cli.Server is null).ConfigureAwait(false);
+            }
+
+            if (verb is not null)
+                cli.Node ??= verb;
+
+            // --server => flag mode. Otherwise prefer config (veil_c / node name / existing file).
+            if (cli.Server is not null && cli.Node is null && !asConfigCmd)
+                return await StartAsync(cli, requireConfig: false).ConfigureAwait(false);
+
+            if (asConfigCmd || cli.Node is not null || HasConfig(cli))
+                return await StartAsync(cli, requireConfig: cli.Server is null).ConfigureAwait(false);
+
+            PrintHelp();
+            return 1;
         }
         catch (OperationCanceledException)
         {
@@ -46,124 +66,127 @@ internal static class App
         }
     }
 
-    private static ClientOptions Parse(string[] args)
+    private static int CmdInit(CliState cli)
     {
-        string? server = null;
-        string token = "";
-        string? local = null;
-        string remote = "127.0.0.1:22";
-        bool reconnect = true;
-        double reconnectSec = 3;
-        double connectTimeoutSec = 15;
-        int bufferSize = 16 * 1024;
-        bool insecure = false;
-        var level = LogLevel.Info;
-
-        for (var i = 0; i < args.Length; i++)
-        {
-            var key = args[i];
-            string Next()
-            {
-                if (i + 1 >= args.Length) throw new ArgumentException($"Missing value for {key}");
-                return args[++i];
-            }
-
-            switch (key)
-            {
-                case "--server":
-                case "-s":
-                    server = Next();
-                    break;
-                case "--token":
-                case "-t":
-                    token = Next();
-                    break;
-                case "--local":
-                case "-l":
-                    local = Next();
-                    break;
-                case "--remote":
-                case "-r":
-                    remote = Next();
-                    break;
-                case "--reconnect":
-                    reconnect = ParseBool(Next(), true);
-                    break;
-                case "--no-reconnect":
-                    reconnect = false;
-                    break;
-                case "--reconnect-delay":
-                    reconnectSec = double.Parse(Next());
-                    break;
-                case "--connect-timeout":
-                    connectTimeoutSec = double.Parse(Next());
-                    break;
-                case "--buffer":
-                    bufferSize = int.Parse(Next());
-                    break;
-                case "--insecure":
-                case "-k":
-                    insecure = true;
-                    break;
-                case "--verbose":
-                case "-v":
-                    level = LogLevel.Debug;
-                    break;
-                case "--quiet":
-                case "-q":
-                    level = LogLevel.Warn;
-                    break;
-                // Removed: --http-token / --token-header / --token-in-query
-                // Token is E2E-only and must never appear on the HTTP upgrade.
-                case "--http-token":
-                case "--token-header":
-                case "--token-in-query":
-                    throw new ArgumentException(
-                        $"{key} was removed — token is never sent on HTTP (E2E KDF only). Use --token.");
-                default:
-                    throw new ArgumentException($"Unknown argument: {key}");
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(server))
-            throw new ArgumentException("--server is required");
-        if (string.IsNullOrWhiteSpace(local))
-            throw new ArgumentException("--local is required");
-        if (string.IsNullOrWhiteSpace(remote))
-            throw new ArgumentException("--remote is required");
-        if (string.IsNullOrWhiteSpace(token))
-            throw new ArgumentException("--token is required (bound into E2E session keys; never sent on HTTP)");
-
-        if (!Uri.TryCreate(server, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != "ws" && uri.Scheme != "wss"))
-        {
-            throw new ArgumentException("--server must be a ws:// or wss:// URL");
-        }
-
-        return new ClientOptions
-        {
-            Server = uri,
-            Token = token,
-            Local = local!,
-            Remote = remote,
-            Reconnect = reconnect,
-            ReconnectDelay = TimeSpan.FromSeconds(reconnectSec),
-            ConnectTimeout = TimeSpan.FromSeconds(connectTimeoutSec),
-            BufferSize = bufferSize,
-            Insecure = insecure,
-            LogLevel = level
-        };
+        var path = string.IsNullOrWhiteSpace(cli.ConfigPath)
+            ? ConfigStore.DefaultPath()
+            : cli.ConfigPath;
+        var written = ConfigStore.WriteExample(path, cli.Force);
+        Console.WriteLine($"wrote {written}");
+        Console.WriteLine("edit the file, then:  veil_c");
+        Console.WriteLine("list nodes:           veil_c list");
+        return 0;
     }
 
-    private static bool ParseBool(string v, bool defaultValue) => v.ToLowerInvariant() switch
+    private static int CmdList(CliState cli)
     {
-        "1" or "true" or "yes" or "on" => true,
-        "0" or "false" or "no" or "off" => false,
-        _ => defaultValue
-    };
+        var cfg = LoadConfig(cli, required: true);
+        if (cfg is null)
+            return 2;
 
-    private static bool HasFlag(string[] args, params string[] flags)
-        => args.Any(a => flags.Contains(a, StringComparer.OrdinalIgnoreCase));
+        Console.WriteLine($"Config:  {cfg.Path}");
+        Console.WriteLine($"Default: {cfg.DefaultNode ?? (cfg.Nodes.Count == 1 ? cfg.Nodes.Keys.First() : "(not set)")}");
+        Console.WriteLine();
+
+        if (cfg.Nodes.Count == 0)
+        {
+            Console.WriteLine("  (no nodes)");
+            return 0;
+        }
+
+        var nameW = Math.Max(4, cfg.Nodes.Keys.Max(n => n.Length));
+        var localW = Math.Max(5, cfg.Nodes.Values.Max(n => (n.Local ?? "-").Length));
+        var remoteW = Math.Max(6, cfg.Nodes.Values.Max(n => (n.Remote ?? "127.0.0.1:22").Length));
+
+        foreach (var node in cfg.Nodes.Values.OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var star = IsDefault(cfg, node.Name) ? '*' : ' ';
+            Console.WriteLine(
+                $"  {star} {node.Name.PadRight(nameW)}  {(node.Local ?? "-").PadRight(localW)} → {(node.Remote ?? "127.0.0.1:22").PadRight(remoteW)}  {node.Server ?? "-"}");
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> StartAsync(CliState cli, bool requireConfig)
+    {
+        ClientConfig? cfg = null;
+        NodeConfig? node = null;
+
+        if (requireConfig || cli.Node is not null || !string.IsNullOrWhiteSpace(cli.ConfigPath))
+        {
+            cfg = LoadConfig(cli, required: requireConfig);
+            if (requireConfig && cfg is null)
+                return 2;
+            if (cfg is not null)
+                node = cfg.Resolve(cli.Node);
+        }
+
+        if (cli.Daemon)
+            return ServiceManager.SpawnDaemon(cli);
+
+        var opt = ConfigStore.ToOptions(node, cli);
+        var log = new Log(opt.LogLevel);
+        ServiceManager.WriteOwnPid(cli.PidFile);
+
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            log.Info("shutting down…");
+            AppShutdown.Request();
+        };
+
+        var client = new TunnelClient(opt, log);
+        await client.RunAsync(AppShutdown.Token).ConfigureAwait(false);
+        return 0;
+    }
+
+    private static bool HasConfig(CliState cli)
+    {
+        var path = ConfigStore.FindExisting(cli.ConfigPath);
+        return path is not null && File.Exists(path);
+    }
+
+    private static ClientConfig? LoadConfig(CliState cli, bool required)
+    {
+        var path = ConfigStore.FindExisting(cli.ConfigPath);
+        if (path is null)
+        {
+            if (!required)
+                return null;
+            var expected = string.IsNullOrWhiteSpace(cli.ConfigPath)
+                ? ConfigStore.DefaultPath()
+                : ConfigStore.ExpandHome(cli.ConfigPath);
+            throw new ArgumentException(
+                $"No config at {expected}. Create one with: veil_c init");
+        }
+
+        if (!File.Exists(path))
+            throw new ArgumentException($"Config not found: {path}");
+
+        return ConfigStore.Load(path);
+    }
+
+    private static bool IsDefault(ClientConfig cfg, string name)
+    {
+        if (!string.IsNullOrWhiteSpace(cfg.DefaultNode))
+            return cfg.DefaultNode.Equals(name, StringComparison.OrdinalIgnoreCase);
+        return cfg.Nodes.Count == 1;
+    }
+
+    private static bool EqualsCmd(string? value, string cmd)
+        => value is not null && value.Equals(cmd, StringComparison.OrdinalIgnoreCase);
+
+    private static bool InvokedAs(string name)
+    {
+        static string FileName(string? p) =>
+            string.IsNullOrEmpty(p) ? "" : Path.GetFileNameWithoutExtension(p);
+
+        var argv0 = Environment.GetCommandLineArgs().FirstOrDefault();
+        if (FileName(argv0).Equals(name, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return FileName(Environment.ProcessPath).Equals(name, StringComparison.OrdinalIgnoreCase);
+    }
 
     private static void PrintHelp()
     {
@@ -171,14 +194,27 @@ internal static class App
 """
 Veil — lightweight WebSocket TCP tunnel client
 
-Usage:
+Config mode (recommended):
+  veil_c                      start the default node (foreground)
+  veil_c office               start node "office"
+  veil_c -d                   run default node as a background daemon
+  veil_c service install      install systemd user service (Windows: logon task)
+  veil_c service status
+  veil_c list                 list nodes
+  veil_c init                 write example config
+  veil start [name]           same as veil_c [name]
+  veil_c -l 3333              default node, override local port
+
+Flag mode (no config):
   veil client --server wss://example.com/api/v1/stream --token SECRET --local 2222 --remote 127.0.0.1:22
   veil --server ws://127.0.0.1:5080/api/v1/stream --token SECRET --local 2222
 
 Options:
-  --server, -s URL          WebSocket endpoint (ws:// or wss://)          [required]
-  --token, -t VALUE         Shared secret (E2E KDF only — never on HTTP)  [required]
-  --local, -l HOST:PORT     Local listen address (port-only => 127.0.0.1) [required]
+  --config, -c PATH         Config file (else VEIL_CONFIG, ./veil.json, ~/.config/veil/config.json)
+  --node, -n NAME           Node name from config
+  --server, -s URL          WebSocket endpoint (ws:// or wss://)
+  --token, -t VALUE         Shared secret (E2E KDF only — never on HTTP)
+  --local, -l HOST:PORT     Local listen address (port-only => 127.0.0.1)
   --remote, -r HOST:PORT    Target on the server host                     [default: 127.0.0.1:22]
   --reconnect BOOL          Retry WS connect if handshake fails           [default: true]
   --no-reconnect            Disable reconnect
@@ -188,6 +224,11 @@ Options:
   --insecure, -k            Skip TLS certificate validation (dev only)
   --verbose, -v             Debug logging
   --quiet, -q               Warnings and errors only
+  --daemon, -d              Detach and run in the background
+  --pid-file PATH           PID file for --daemon
+  --log-file PATH           Log file for --daemon
+  --linger                  enable-linger when installing the user service
+  --force, -f               Overwrite existing file (init)
   --help, -h                Show this help
 
 Auth model:
@@ -195,7 +236,9 @@ Auth model:
   The HTTP WebSocket upgrade carries no secret (no header / query / bearer).
 
 Example (SSH via tunnel):
-  veil client -s wss://api.example.com/api/v1/stream -t $VEIL_TOKEN -l 2222 -r 127.0.0.1:22
+  veil_c init
+  # edit ~/.config/veil/config.json
+  veil_c
   ssh -p 2222 user@127.0.0.1
 """);
     }

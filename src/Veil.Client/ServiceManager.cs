@@ -1,0 +1,626 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Veil.Client;
+
+internal static class ServiceManager
+{
+    private static readonly Regex SafeNode = new(@"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$", RegexOptions.Compiled);
+
+    public static int Run(CliState cli)
+    {
+        var action = cli.Positionals.Count > 1 ? cli.Positionals[1] : "status";
+        var node = cli.Node ?? (cli.Positionals.Count > 2 ? cli.Positionals[2] : null);
+
+        return action.ToLowerInvariant() switch
+        {
+            "install" or "enable" => Install(cli, node),
+            "uninstall" or "disable" or "remove" => Uninstall(cli, node),
+            "start" => Start(cli, node),
+            "stop" => Stop(cli, node),
+            "restart" => Restart(cli, node),
+            "status" => Status(cli, node),
+            "logs" or "log" => Logs(cli, node),
+            "help" or "-h" or "--help" => Help(),
+            _ => throw new ArgumentException(
+                $"Unknown service action '{action}'. Use: install|uninstall|start|stop|restart|status|logs")
+        };
+    }
+
+    public static int Help()
+    {
+        Console.WriteLine(
+"""
+Veil client background service
+
+  veil service install [node]     install and start (systemd user unit / Windows logon task)
+  veil service uninstall [node]
+  veil service start|stop|restart|status [node]
+  veil service logs [node]
+
+  veil_c -d                       daemonize the default node (no systemd)
+  veil_c office -d                daemonize a named node
+
+Linux uses a systemd --user unit (veil.service or veil@node.service).
+Windows creates a logon scheduled task. --daemon works on both.
+""");
+        return 0;
+    }
+
+    public static int SpawnDaemon(CliState cli)
+    {
+        var node = cli.Node;
+        var pidPath = string.IsNullOrWhiteSpace(cli.PidFile) ? PidPath(node) : ConfigStore.ExpandHome(cli.PidFile);
+        var logPath = string.IsNullOrWhiteSpace(cli.LogFile) ? LogPath(node) : ConfigStore.ExpandHome(cli.LogFile);
+
+        if (TryReadAlivePid(pidPath, out var existing))
+            throw new ArgumentException($"already running (pid {existing}, {pidPath})");
+
+        var exe = ResolveClientExe();
+        var args = BuildStartArgs(cli);
+        Directory.CreateDirectory(Path.GetDirectoryName(pidPath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+
+        var psi = new ProcessStartInfo
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+        };
+
+        if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid"))
+        {
+            psi.FileName = "/usr/bin/setsid";
+            psi.ArgumentList.Add(exe);
+        }
+        else
+        {
+            psi.FileName = exe;
+        }
+
+        foreach (var a in args)
+            psi.ArgumentList.Add(a);
+
+        psi.Environment["VEIL_LOG"] = logPath;
+        psi.Environment["VEIL_PID"] = pidPath;
+
+        var p = Process.Start(psi) ?? throw new InvalidOperationException("failed to start daemon process");
+        File.WriteAllText(pidPath, p.Id.ToString());
+
+        Thread.Sleep(300);
+        if (p.HasExited)
+        {
+            TryDelete(pidPath);
+            throw new InvalidOperationException(
+                $"daemon exited immediately (code {p.ExitCode}). See {logPath}");
+        }
+
+        Console.WriteLine($"started pid={p.Id} node={node ?? "(default)"}");
+        Console.WriteLine($"log  {logPath}");
+        Console.WriteLine($"pid  {pidPath}");
+        Console.WriteLine("stop: veil service stop" + (node is null ? "" : " " + node));
+        return 0;
+    }
+
+    public static void ApplyIoRedirect()
+    {
+        var log = Environment.GetEnvironmentVariable("VEIL_LOG");
+        if (string.IsNullOrWhiteSpace(log))
+            return;
+
+        Directory.CreateDirectory(Path.GetDirectoryName(ConfigStore.ExpandHome(log))!);
+        var fs = new FileStream(
+            ConfigStore.ExpandHome(log),
+            FileMode.Append,
+            FileAccess.Write,
+            FileShare.ReadWrite);
+        var writer = new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = true };
+        Console.SetOut(writer);
+        Console.SetError(writer);
+    }
+
+    public static void WriteOwnPid(string? explicitPath)
+    {
+        var path = !string.IsNullOrWhiteSpace(explicitPath)
+            ? explicitPath
+            : Environment.GetEnvironmentVariable("VEIL_PID");
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        path = ConfigStore.ExpandHome(path);
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        File.WriteAllText(path, Environment.ProcessId.ToString());
+    }
+
+    public static void RegisterShutdownSignals()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
+        {
+            ctx.Cancel = true;
+            AppShutdown.Request();
+        });
+        PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx =>
+        {
+            ctx.Cancel = true;
+            AppShutdown.Request();
+        });
+        PosixSignalRegistration.Create(PosixSignal.SIGHUP, ctx =>
+        {
+            ctx.Cancel = true;
+        });
+    }
+
+    private static int Install(CliState cli, string? node)
+    {
+        EnsureNodeName(node);
+        if (OperatingSystem.IsWindows())
+            return InstallWindows(cli, node);
+        return InstallSystemd(cli, node);
+    }
+
+    private static int Uninstall(CliState cli, string? node)
+    {
+        EnsureNodeName(node);
+        if (OperatingSystem.IsWindows())
+            return UninstallWindows(node);
+        return UninstallSystemd(node);
+    }
+
+    private static int Start(CliState cli, string? node)
+    {
+        EnsureNodeName(node);
+        if (OperatingSystem.IsLinux() && HasSystemdUser())
+            return Systemctl("start", UnitName(node));
+        return SpawnDaemon(WithNode(cli, node));
+    }
+
+    private static int Stop(CliState cli, string? node)
+    {
+        EnsureNodeName(node);
+        if (OperatingSystem.IsLinux() && HasSystemdUser() && UnitFileExists(node))
+            return Systemctl("stop", UnitName(node));
+        return StopPid(cli, node);
+    }
+
+    private static int Restart(CliState cli, string? node)
+    {
+        EnsureNodeName(node);
+        if (OperatingSystem.IsLinux() && HasSystemdUser() && UnitFileExists(node))
+            return Systemctl("restart", UnitName(node));
+        StopPid(cli, node);
+        return SpawnDaemon(WithNode(cli, node));
+    }
+
+    private static int Status(CliState cli, string? node)
+    {
+        EnsureNodeName(node);
+        if (OperatingSystem.IsLinux() && HasSystemdUser() && UnitFileExists(node))
+            return Systemctl("status", UnitName(node), "--no-pager");
+
+        var pidPath = string.IsNullOrWhiteSpace(cli.PidFile) ? PidPath(node) : ConfigStore.ExpandHome(cli.PidFile);
+        if (TryReadAlivePid(pidPath, out var pid))
+        {
+            Console.WriteLine($"running pid={pid}");
+            Console.WriteLine($"pidfile {pidPath}");
+            Console.WriteLine($"log     {LogPath(node)}");
+            return 0;
+        }
+
+        Console.WriteLine("stopped");
+        return 3;
+    }
+
+    private static int Logs(CliState cli, string? node)
+    {
+        EnsureNodeName(node);
+        if (OperatingSystem.IsLinux() && HasSystemdUser() && UnitFileExists(node))
+            return SystemctlFollowLogs(UnitName(node));
+
+        var log = string.IsNullOrWhiteSpace(cli.LogFile) ? LogPath(node) : ConfigStore.ExpandHome(cli.LogFile);
+        if (!File.Exists(log))
+        {
+            Console.Error.WriteLine($"no log at {log}");
+            return 1;
+        }
+
+        Console.WriteLine(File.ReadAllText(log));
+        return 0;
+    }
+
+    private static int InstallSystemd(CliState cli, string? node)
+    {
+        if (!HasSystemdUser())
+        {
+            Console.Error.WriteLine("systemd --user is not available; starting as a daemon instead.");
+            return SpawnDaemon(WithNode(cli, node));
+        }
+
+        var dir = UnitDir();
+        Directory.CreateDirectory(dir);
+        WriteTemplateUnit(dir, cli);
+
+        var unit = UnitName(node);
+        var r = Systemctl("daemon-reload");
+        if (r != 0) return r;
+        r = Systemctl("enable", "--now", unit);
+        if (r != 0) return r;
+
+        if (cli.Linger)
+            TryLinger();
+
+        Console.WriteLine($"installed {unit}");
+        Console.WriteLine($"unit  {Path.Combine(dir, node is null ? "veil.service" : "veil@.service")}");
+        Console.WriteLine("stop:    veil service stop" + (node is null ? "" : " " + node));
+        Console.WriteLine("logs:    veil service logs" + (node is null ? "" : " " + node));
+        Console.WriteLine("disable: veil service uninstall" + (node is null ? "" : " " + node));
+        if (!cli.Linger)
+            Console.WriteLine("linger:  veil service install --linger   # start even before login (optional)");
+        return 0;
+    }
+
+    private static int UninstallSystemd(string? node)
+    {
+        if (HasSystemdUser() && UnitFileExists(node))
+        {
+            Systemctl("disable", "--now", UnitName(node));
+            Systemctl("daemon-reload");
+        }
+
+        StopPid(new CliState(), node);
+        Console.WriteLine($"uninstalled {UnitName(node)}");
+        return 0;
+    }
+
+    private static void WriteTemplateUnit(string dir, CliState cli)
+    {
+        var exe = ResolveClientExe();
+        var configArg = string.IsNullOrWhiteSpace(cli.ConfigPath)
+            ? ""
+            : $" --config {Quote(ConfigStore.ExpandHome(cli.ConfigPath))}";
+
+        var defaultUnit = $"""
+            [Unit]
+            Description=Veil WebSocket TCP tunnel client (default node)
+            After=network-online.target
+            Wants=network-online.target
+
+            [Service]
+            Type=simple
+            ExecStart={Quote(exe)} start{configArg}
+            Restart=always
+            RestartSec=3
+            KillSignal=SIGTERM
+            TimeoutStopSec=15
+            WorkingDirectory=%h
+
+            [Install]
+            WantedBy=default.target
+            """;
+
+        var instanceUnit = $"""
+            [Unit]
+            Description=Veil WebSocket TCP tunnel client (%i)
+            After=network-online.target
+            Wants=network-online.target
+
+            [Service]
+            Type=simple
+            ExecStart={Quote(exe)} start %i{configArg}
+            Restart=always
+            RestartSec=3
+            KillSignal=SIGTERM
+            TimeoutStopSec=15
+            WorkingDirectory=%h
+
+            [Install]
+            WantedBy=default.target
+            """;
+
+        File.WriteAllText(Path.Combine(dir, "veil.service"), defaultUnit + Environment.NewLine);
+        File.WriteAllText(Path.Combine(dir, "veil@.service"), instanceUnit + Environment.NewLine);
+    }
+
+    private static int InstallWindows(CliState cli, string? node)
+    {
+        var exe = ResolveClientExe();
+        var args = new StringBuilder("start");
+        if (!string.IsNullOrWhiteSpace(node))
+            args.Append(' ').Append(node);
+        if (!string.IsNullOrWhiteSpace(cli.ConfigPath))
+            args.Append(" --config ").Append(Quote(ConfigStore.ExpandHome(cli.ConfigPath)));
+
+        var task = TaskName(node);
+        var tr = $"{Quote(exe)} {args}";
+        var r = RunTool("schtasks", "/Create", "/TN", task, "/TR", tr, "/SC", "ONLOGON", "/RL", "LIMITED", "/F");
+        if (r.ExitCode != 0)
+        {
+            Console.Error.WriteLine(r.Text);
+            Console.Error.WriteLine("schtasks failed; starting as a daemon instead.");
+            return SpawnDaemon(WithNode(cli, node));
+        }
+
+        RunTool("schtasks", "/Run", "/TN", task);
+        Console.WriteLine($"installed scheduled task {task} (ONLOGON)");
+        Console.WriteLine("stop: veil service stop" + (node is null ? "" : " " + node));
+        return 0;
+    }
+
+    private static int UninstallWindows(string? node)
+    {
+        var task = TaskName(node);
+        RunTool("schtasks", "/End", "/TN", task);
+        RunTool("schtasks", "/Delete", "/TN", task, "/F");
+        StopPid(new CliState(), node);
+        Console.WriteLine($"uninstalled {task}");
+        return 0;
+    }
+
+    private static int StopPid(CliState cli, string? node)
+    {
+        var pidPath = string.IsNullOrWhiteSpace(cli.PidFile) ? PidPath(node) : ConfigStore.ExpandHome(cli.PidFile);
+        if (!TryReadAlivePid(pidPath, out var pid))
+        {
+            TryDelete(pidPath);
+            return 0;
+        }
+
+        try
+        {
+            var p = Process.GetProcessById(pid);
+            p.Kill(entireProcessTree: true);
+            if (!p.WaitForExit(8000))
+                Console.Error.WriteLine($"pid {pid} did not exit");
+        }
+        catch (ArgumentException)
+        {
+            // already gone
+        }
+
+        TryDelete(pidPath);
+        Console.WriteLine($"stopped pid={pid}");
+        return 0;
+    }
+
+    private static int Systemctl(params string[] args)
+    {
+        var full = new string[args.Length + 1];
+        full[0] = "--user";
+        Array.Copy(args, 0, full, 1, args.Length);
+        var r = RunTool("systemctl", full);
+        if (!string.IsNullOrWhiteSpace(r.Text))
+            Console.Write(r.Text.EndsWith('\n') ? r.Text : r.Text + Environment.NewLine);
+        return r.ExitCode;
+    }
+
+    private static int SystemctlFollowLogs(string unit)
+    {
+        var psi = new ProcessStartInfo("journalctl")
+        {
+            UseShellExecute = false
+        };
+        psi.ArgumentList.Add("--user");
+        psi.ArgumentList.Add("-u");
+        psi.ArgumentList.Add(unit);
+        psi.ArgumentList.Add("-f");
+        psi.ArgumentList.Add("-n");
+        psi.ArgumentList.Add("100");
+        var p = Process.Start(psi);
+        p?.WaitForExit();
+        return p?.ExitCode ?? 1;
+    }
+
+    private static bool HasSystemdUser()
+    {
+        if (!OperatingSystem.IsLinux())
+            return false;
+        try
+        {
+            var r = RunTool("systemctl", "--user", "is-system-running");
+            var t = r.Text.Trim();
+            return t is "running" or "degraded";
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool UnitFileExists(string? node)
+    {
+        var dir = UnitDir();
+        return node is null
+            ? File.Exists(Path.Combine(dir, "veil.service"))
+            : File.Exists(Path.Combine(dir, "veil@.service"));
+    }
+
+    private static void TryLinger()
+    {
+        try
+        {
+            var user = Environment.UserName;
+            var r = RunTool("loginctl", "enable-linger", user);
+            if (r.ExitCode == 0)
+                Console.WriteLine($"linger enabled for {user}");
+            else
+                Console.Error.WriteLine($"linger failed: {r.Text.Trim()}");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"linger failed: {ex.Message}");
+        }
+    }
+
+    private static CliState WithNode(CliState cli, string? node)
+    {
+        if (node is not null)
+            cli.Node = node;
+        return cli;
+    }
+
+    internal static List<string> BuildStartArgs(CliState cli)
+    {
+        var a = new List<string> { "start" };
+        if (!string.IsNullOrWhiteSpace(cli.Node))
+            a.Add(cli.Node);
+        if (!string.IsNullOrWhiteSpace(cli.ConfigPath))
+        {
+            a.Add("--config");
+            a.Add(cli.ConfigPath);
+        }
+        if (!string.IsNullOrWhiteSpace(cli.Server))
+        {
+            a.Add("--server");
+            a.Add(cli.Server);
+        }
+        if (!string.IsNullOrWhiteSpace(cli.Token))
+        {
+            a.Add("--token");
+            a.Add(cli.Token);
+        }
+        if (!string.IsNullOrWhiteSpace(cli.Local))
+        {
+            a.Add("--local");
+            a.Add(cli.Local);
+        }
+        if (!string.IsNullOrWhiteSpace(cli.Remote))
+        {
+            a.Add("--remote");
+            a.Add(cli.Remote);
+        }
+        if (cli.Reconnect == false)
+            a.Add("--no-reconnect");
+        if (cli.Insecure == true)
+            a.Add("--insecure");
+        if (cli.LogLevel == LogLevel.Debug)
+            a.Add("-v");
+        if (cli.LogLevel == LogLevel.Warn)
+            a.Add("-q");
+        return a;
+    }
+
+    internal static string ResolveClientExe()
+    {
+        var proc = Environment.ProcessPath;
+        if (!string.IsNullOrEmpty(proc) && File.Exists(proc))
+        {
+            var name = Path.GetFileNameWithoutExtension(proc);
+            if (name.Equals("veil", StringComparison.OrdinalIgnoreCase))
+                return Path.GetFullPath(proc);
+        }
+
+        var dir = AppContext.BaseDirectory;
+        foreach (var candidate in new[]
+                 {
+                     Path.Combine(dir, OperatingSystem.IsWindows() ? "veil.exe" : "veil"),
+                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "bin",
+                         OperatingSystem.IsWindows() ? "veil.exe" : "veil")
+                 })
+        {
+            if (File.Exists(candidate))
+                return Path.GetFullPath(candidate);
+        }
+
+        throw new InvalidOperationException("cannot locate veil executable");
+    }
+
+    internal static string StateDir()
+    {
+        if (OperatingSystem.IsWindows())
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "veil");
+
+        var xdg = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
+        if (string.IsNullOrWhiteSpace(xdg))
+            xdg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "state");
+        return Path.Combine(xdg, "veil");
+    }
+
+    internal static string UnitDir()
+    {
+        var xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        if (string.IsNullOrWhiteSpace(xdg))
+            xdg = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
+        return Path.Combine(xdg, "systemd", "user");
+    }
+
+    internal static string PidPath(string? node)
+        => Path.Combine(StateDir(), string.IsNullOrWhiteSpace(node) ? "veil.pid" : $"veil-{node}.pid");
+
+    internal static string LogPath(string? node)
+        => Path.Combine(StateDir(), string.IsNullOrWhiteSpace(node) ? "veil.log" : $"veil-{node}.log");
+
+    internal static string UnitName(string? node)
+        => string.IsNullOrWhiteSpace(node) ? "veil.service" : $"veil@{node}.service";
+
+    internal static string TaskName(string? node)
+        => string.IsNullOrWhiteSpace(node) ? "Veil" : $"Veil-{node}";
+
+    private static void EnsureNodeName(string? node)
+    {
+        if (node is null)
+            return;
+        if (!SafeNode.IsMatch(node))
+            throw new ArgumentException($"invalid node name '{node}' (use letters, digits, _ or -)");
+    }
+
+    private static bool TryReadAlivePid(string path, out int pid)
+    {
+        pid = 0;
+        if (!File.Exists(path))
+            return false;
+        if (!int.TryParse(File.ReadAllText(path).Trim(), out pid) || pid <= 0)
+            return false;
+        try
+        {
+            var p = Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string Quote(string path)
+        => path.Contains(' ') ? $"\"{path}\"" : path;
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { /* ignore */ }
+    }
+
+    private static (int ExitCode, string Text) RunTool(string file, params string[] args)
+    {
+        var psi = new ProcessStartInfo(file)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        foreach (var a in args)
+            psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi) ?? throw new InvalidOperationException($"failed to start {file}");
+        var stdout = p.StandardOutput.ReadToEnd();
+        var stderr = p.StandardError.ReadToEnd();
+        p.WaitForExit();
+        return (p.ExitCode, stdout + stderr);
+    }
+}
+
+internal static class AppShutdown
+{
+    public static readonly CancellationTokenSource Cts = new();
+
+    public static CancellationToken Token => Cts.Token;
+
+    public static void Request()
+    {
+        try { Cts.Cancel(); } catch { /* ignore */ }
+    }
+}

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Launch the default (or named) node from config.
+# Usage: veil_c [node] [options]   |   veil_c list   |   veil_c init
+set -eu
+
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$dir/veil" ]; then
+    veil="$dir/veil"
+elif command -v veil >/dev/null 2>&1; then
+    veil=$(command -v veil)
+else
+    echo "error: veil binary not found (expected next to veil_c or on PATH)" >&2
+    exit 127
+fi
+
+cmd=${1:-}
+case "$cmd" in
+    list|ls|nodes|init|help|start|service|svc|-h|--help)
+        exec "$veil" "$@"
+        ;;
+    *)
+        exec "$veil" start "$@"
+        ;;
+esac

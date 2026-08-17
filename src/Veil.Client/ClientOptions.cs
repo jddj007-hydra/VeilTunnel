@@ -17,6 +17,7 @@ internal sealed class ClientOptions
     public int BufferSize { get; init; } = 16 * 1024;
     public bool Insecure { get; init; }                  // skip TLS cert validation (dev only)
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
+    public string? Node { get; init; }
 }
 
 internal enum LogLevel

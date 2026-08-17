@@ -26,3 +26,4 @@ appsettings.*.local.json
 ## Publish
 publish/
 artifacts/
+dist/

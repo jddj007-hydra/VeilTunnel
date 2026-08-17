@@ -1,0 +1,19 @@
+{
+  "default": "home",
+  "defaults": {
+    "remote": "127.0.0.1:22",
+    "reconnect": true
+  },
+  "nodes": {
+    "home": {
+      "server": "wss://home.example.com/api/v1/stream",
+      "token": "${VEIL_TOKEN_HOME}",
+      "local": 2222
+    },
+    "office": {
+      "server": "wss://office.example.com/api/v1/stream",
+      "token": "change-me",
+      "local": 2223
+    }
+  }
+}

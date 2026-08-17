@@ -17,16 +17,21 @@ internal sealed class Log
         if (level > _level) return;
         lock (_gate)
         {
+            var color = !Console.IsErrorRedirected;
             var prev = Console.ForegroundColor;
-            Console.ForegroundColor = level switch
+            if (color)
             {
-                LogLevel.Error => ConsoleColor.Red,
-                LogLevel.Warn => ConsoleColor.Yellow,
-                LogLevel.Debug => ConsoleColor.DarkGray,
-                _ => ConsoleColor.Cyan
-            };
+                Console.ForegroundColor = level switch
+                {
+                    LogLevel.Error => ConsoleColor.Red,
+                    LogLevel.Warn => ConsoleColor.Yellow,
+                    LogLevel.Debug => ConsoleColor.DarkGray,
+                    _ => ConsoleColor.Cyan
+                };
+            }
             Console.Error.WriteLine($"{DateTimeOffset.Now:HH:mm:ss.fff} {tag} {msg}");
-            Console.ForegroundColor = prev;
+            if (color)
+                Console.ForegroundColor = prev;
         }
     }
 }

@@ -33,7 +33,8 @@ internal sealed class TunnelClient
             localPort);
 
         listener.Start();
-        _log.Info($"listening on {DescribeListener(listener)} → {_opt.Remote} via {_opt.Server} (e2e crypto)");
+        var node = string.IsNullOrEmpty(_opt.Node) ? "" : $" node={_opt.Node}";
+        _log.Info($"listening on {DescribeListener(listener)} → {_opt.Remote} via {_opt.Server} (e2e crypto{node})");
 
         try
         {

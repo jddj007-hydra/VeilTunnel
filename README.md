@@ -367,6 +367,74 @@ dotnet build src/Veil.Client/Veil.Client.csproj -c Release
 dotnet publish src/Veil.Client/Veil.Client.csproj -c Release -r linux-x64 --self-contained false /p:PublishSingleFile=true -o ./dist
 ```
 
+### 配置文件（推荐）
+
+同一份 `veil` 二进制也可叫 `veil_c`（复制或符号链接）。配好多节点后：
+
+```bash
+veil_c            # 启动 default 节点
+veil_c office     # 启动名为 office 的节点
+veil_c list       # 列出节点
+veil_c init       # 写出示例配置
+```
+
+配置查找顺序：`--config` / `-c` → 环境变量 `VEIL_CONFIG` → 当前目录 `veil.json` → `~/.config/veil/config.json`（Windows：`%APPDATA%\veil\config.json`）。
+
+```json
+{
+  "default": "home",
+  "defaults": {
+    "remote": "127.0.0.1:22",
+    "reconnect": true
+  },
+  "nodes": {
+    "home": {
+      "server": "wss://home.example.com/api/v1/stream",
+      "token": "${VEIL_TOKEN_HOME}",
+      "local": 2222
+    },
+    "office": {
+      "server": "wss://office.example.com/api/v1/stream",
+      "tokenFile": "~/.config/veil/office.token",
+      "local": 2223
+    }
+  }
+}
+```
+
+- `default`：`veil_c` 不带名字时用的节点
+- `defaults`：所有节点的缺省值，节点字段覆盖它
+- `token` 支持 `${ENV}` / `$ENV`；也可用 `tokenFile` 指向只含密钥的文件
+- `local` 可以是数字端口或 `host:port`
+- 命令行参数覆盖配置（例如 `veil_c -l 3333`）
+- 完整示例：`samples/veil.client.config.example.json`
+
+`veil start [name]` 与 `veil_c [name]` 相同。
+
+### 后台服务
+
+前台跑：`veil_c`。要常驻、关终端也不掉，用服务或守护进程。
+
+```bash
+# Linux：systemd 用户服务（推荐）
+veil_c service install            # 默认节点 → veil.service
+veil_c service install office     # 指定节点 → veil@office.service
+veil_c service status
+veil_c service logs
+veil_c service stop
+veil_c service uninstall
+
+# 不经过 systemd：直接脱离终端
+veil_c -d
+veil_c office -d
+veil_c service stop
+```
+
+- 单元文件写在 `~/.config/systemd/user/`，`Restart=always`
+- `veil service install --linger` 会 `loginctl enable-linger`，没登录也会拉起
+- 守护进程日志 / PID：`~/.local/state/veil/`（Windows：`%LOCALAPPDATA%\veil\`）
+- Windows 的 `service install` 会建一个登录时启动的计划任务
+
 ### 用法
 
 ```text
@@ -379,6 +447,8 @@ veil client \
 
 | 参数 | 说明 |
 |------|------|
+| `--config, -c` | 指定配置文件 |
+| `--node, -n` | 配置里的节点名 |
 | `--server, -s` | `ws://` 或 `wss://` 完整 URL |
 | `--token, -t` | 共享密钥（**只进 E2E KDF，永不进 HTTP**） |
 | `--local, -l` | 本地监听，`2222` / `127.0.0.1:2222` / `0.0.0.0:2222` |
