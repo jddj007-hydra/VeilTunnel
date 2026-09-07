@@ -1,0 +1,34 @@
+[Unit]
+Description=Veil.Sidecar tunnel host (mode B — dedicated port, no reverse proxy)
+After=network.target
+
+[Service]
+Type=simple
+User=veil
+Group=veil
+WorkingDirectory=/opt/veil/sidecar
+ExecStart=/usr/bin/dotnet /opt/veil/sidecar/Veil.Sidecar.dll
+Restart=always
+RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=30
+SyslogIdentifier=veil-sidecar
+
+# Dedicated ops port. Do NOT put this behind a nginx that you restart
+# as the only tunnel path — that reintroduces drop-on-reload.
+# Firewall / security group: allow only your admin IPs.
+Environment=ASPNETCORE_URLS=http://0.0.0.0:18090
+Environment=ASPNETCORE_ENVIRONMENT=Production
+
+# Shared tunnel secret (E2E KDF only — never on HTTP)
+Environment=Veil__Token=change-me-to-a-long-random-secret
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+
+# Daily deploys: restart webapi / nginx as usual; leave this unit running.
+# Client:
+#   veil client -s ws://server:18090/api/v1/stream -t "$VEIL_TOKEN" -l 2222 -r 127.0.0.1:22

@@ -19,7 +19,7 @@
 | 形态 | 是什么 | 样例 / 交付物 | 重启 WebAPI | 重启 nginx | 复杂度 |
 |------|--------|---------------|-------------|------------|--------|
 | **A. 嵌入 Embed** | Veil 进业务 WebAPI 同进程 | `Veil.Server` NuGet + `Veil.Demo` | **断隧道** | 视拓扑 | 最低 |
-| **B. 侧车 Sidecar** | 独立小进程只跑 Veil，**另端口**；网站仍走原 nginx | 用 `Veil.Server` 自建空宿主，或裁剪 Demo | 不断 | 隧道不经 nginx 则不断 | 中 |
+| **B. 侧车 Sidecar** | 独立小进程只跑 Veil，**另端口**；网站仍走原 nginx | `Veil.Sidecar` | 不断 | 隧道不经 nginx 则不断 | 中 |
 | **C. Edge 在前** | Edge 做对外入口：隧道 + 反代到 nginx/API | `Veil.Edge` + `Veil.Backend` | 不断 | **不断**（WS 不经 nginx） | 最高 |
 
 **怎么选：**
@@ -33,7 +33,7 @@ A 的生命线 = WebAPI；B/C 的生命线 = 侧车 / Edge（少动）。
 
 ```
 A:  Client ──WS──► WebAPI(+Veil) ──TCP──► sshd
-B:  Client ──WS──► Veil侧车:port ──TCP──► sshd
+B:  Client ──WS──► Veil.Sidecar:port ──TCP──► sshd
     Browser ─────► nginx ──► WebAPI          （互不干扰）
 C:  Client ──WS──► Edge ──TCP──► sshd
     Browser ─────► Edge ──► nginx ──► WebAPI
@@ -54,6 +54,8 @@ VeilTunnel/
 │   └── Veil.Client/          # 控制台 veil
 └── samples/
     ├── Veil.Demo/            # A：嵌入 quickstart
+    ├── Veil.Sidecar/         # B：独立隧道宿主（无反代）
+    │   └── deploy/
     ├── Veil.Edge/            # C：长寿入口 + 反代
     │   └── deploy/
     └── Veil.Backend/         # C：可重启业务样例
@@ -185,11 +187,11 @@ export Veil__Token="$(openssl rand -hex 32)"
 
 ## 形态 B：侧车独立端口
 
-隧道跑在**另一个常驻进程**，业务 WebAPI 随便重启；网站继续走原来的 nginx，**不必**把整站接到 Edge 后。
+隧道跑在**另一个常驻进程**（`Veil.Sidecar`），业务 WebAPI 随便重启；网站继续走原来的 nginx，**不必**把整站接到 Edge 后。
 
 ```
-veil client ──► :18090 Veil 小宿主 ──► 127.0.0.1:22
-浏览器     ──► :80    nginx        ──► WebAPI
+veil client ──► :18090 Veil.Sidecar ──► 127.0.0.1:22
+浏览器     ──► :80    nginx         ──► WebAPI
 ```
 
 ### 何时选 B
@@ -198,30 +200,48 @@ veil client ──► :18090 Veil 小宿主 ──► 127.0.0.1:22
 - 接受运维口是**独立端口**（防火墙 / 安全组只放行自己）  
 - 不想维护 YARP、Host、`server_name`、整站反代  
 
-### 最小宿主
+### 本地
 
-仍用 **`Veil.Server` 同一个 NuGet**，空站只挂 Veil（与 Demo 类似，不写业务 API）：
+```bash
+# 默认 http://127.0.0.1:18090
+dotnet run --project samples/Veil.Sidecar
 
-```csharp
-var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddVeil(builder.Configuration);
-var app = builder.Build();
-app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
-app.UseVeil();
-app.Run(); // 例如 ASPNETCORE_URLS=http://0.0.0.0:18090
+curl -s http://127.0.0.1:18090/health
+# {"status":"healthy"}
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18090/api/v1/stream
+# 400（非 WebSocket）
+
+export VEIL_TOKEN=dev-change-me
+dotnet run --project src/Veil.Client -- client \
+  -s ws://127.0.0.1:18090/api/v1/stream \
+  -t "$VEIL_TOKEN" -l 2222 -r 127.0.0.1:22
 ```
 
-systemd：`Restart=always`，与 `webapi.service` 分离。客户端：
+配置与形态 A 相同（`Veil:*`）。Sidecar **没有** `Edge:*`，也不反代任何 HTTP。
+
+### 部署
+
+```bash
+dotnet publish samples/Veil.Sidecar/Veil.Sidecar.csproj -c Release -o /opt/veil/sidecar
+sudo cp samples/Veil.Sidecar/deploy/veil-sidecar.service /etc/systemd/system/
+# 改单元里的 Veil__Token，防火墙只放行自己的管理 IP → :18090
+sudo systemctl enable --now veil-sidecar
+```
+
+客户端：
 
 ```bash
 veil client -s ws://server:18090/api/v1/stream -t "$VEIL_TOKEN" -l 2222 -r 127.0.0.1:22
 ```
 
+日常只 `systemctl restart webapi`（以及 nginx）；少动 `veil-sidecar`。
+
 ### 注意
 
 - 侧车进程是生命线，少重启。  
 - **不要**再把侧车挂到会 `restart` 的公网 nginx 后面还当唯一通道；B 的价值就是隧道**旁路**网站入口。  
-- 端口务必防火墙收紧；Token 与白名单照旧。
+- 端口务必防火墙收紧；Token 与白名单照旧。  
+- 样例：`samples/Veil.Sidecar`。
 
 ---
 
@@ -502,7 +522,7 @@ location /api/ {
 }
 ```
 
-形态 B：隧道走侧车端口，一般**不必**经此 nginx。  
+形态 B：隧道走 `Veil.Sidecar` 独立端口，一般**不必**经此 nginx。  
 形态 C：对外不需要隧道 location；内网 nginx 见 `samples/Veil.Edge/deploy/nginx.example.conf`。
 
 ---
@@ -542,7 +562,7 @@ echo hello | nc -q1 127.0.0.1 19022
 4. **TLS**：公网仍建议 `wss://`（保护升级元数据与流量形态）；E2E 与 TLS 互补而非互斥。  
 5. **隐蔽性**：路径可改成与现有 API 一致；升级请求无鉴权头；帧内无产品名字符串。  
 6. **权限**：隧道只能打到服务器本机白名单端口。  
-7. **进程分离**：B 侧车端口防火墙收紧；C 的 Backend / 内网 nginx 绑 loopback，仅 Edge（或 LB→Edge）对外。
+7. **进程分离**：B 的 `Veil.Sidecar` 端口防火墙收紧；C 的 Backend / 内网 nginx 绑 loopback，仅 Edge（或 LB→Edge）对外。
 
 ---
 
@@ -551,6 +571,7 @@ echo hello | nc -q1 127.0.0.1 19022
 - .NET 8（也可用 .NET 9 改 `TargetFramework`）
 - **Veil.Server**（NuGet）：仅 `FrameworkReference` → `Microsoft.AspNetCore.App`，无额外包依赖
 - Client：仅 BCL（`ClientWebSocket` / `TcpListener`）
+- Sidecar 样例：仅 `Veil.Server`，无反代、无业务 API
 - Edge 样例：额外引用 `Yarp.ReverseProxy`（**仅 sample**，不进入 Server 包）
 - Backend 样例：纯 ASP.NET Core，无 Veil 引用
 

@@ -14,6 +14,6 @@ app.UseVeil(); // path = Veil:Path，默认 /api/v1/stream
 
 - Token **只**参与 E2E 会话密钥派生，不进 HTTP Header / Query  
 - 默认白名单仅 loopback:22  
-- 与业务同进程：**重启 WebAPI = 断隧道**。需要发版不断线请用形态 B（侧车）或 C（Edge 在前），见仓库 README  
+- 与业务同进程：**重启 WebAPI = 断隧道**。需要发版不断线请用形态 B（`samples/Veil.Sidecar`）或 C（`samples/Veil.Edge`），见仓库 README  
 
 完整文档与客户端：仓库根目录 `README.md`。
