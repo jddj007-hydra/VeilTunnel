@@ -21,8 +21,10 @@ internal static class UpRunner
             throw new ArgumentException(
                 $"No enabled nodes in {cfg.Path}. Set \"enabled\": true or name the nodes: veil up home office");
 
+        RejectSingleNodeFlags(cli);
+
         if (cli.Daemon)
-            return ServiceManager.SpawnUpDaemon(cli);
+            return ServiceManager.SpawnUpDaemon(cli, names);
 
         var pidPath = string.IsNullOrWhiteSpace(cli.PidFile)
             ? ServiceManager.PidPath(Key)
@@ -48,23 +50,31 @@ internal static class UpRunner
             StartedAt = DateTimeOffset.Now
         };
 
-        var running = new List<(NodeConfig Node, TunnelClient Client, UpNodeStatus State)>();
-
-        // 1) Bind every listener first so port conflicts show up immediately.
+        // Publish "pending" for every node right after the pid file, before any bind, so
+        // `veil status` never sees our own listeners as port-busy during startup.
         foreach (var node in nodes)
         {
-            var st = new UpNodeStatus
+            status.Nodes[node.Name] = new UpNodeStatus
             {
+                State = UpNodeStatus.Pending,
                 Local = node.Local,
                 Remote = node.Remote ?? "127.0.0.1:22",
                 Server = node.Server,
                 Enabled = node.Enabled
             };
-            status.Nodes[node.Name] = st;
+        }
+        UpStatusStore.Save(status);
+
+        var running = new List<(NodeConfig Node, TunnelClient Client, UpNodeStatus State)>();
+
+        // 1) Bind every listener first so port conflicts show up immediately.
+        foreach (var node in nodes)
+        {
+            var st = status.Nodes[node.Name];
 
             try
             {
-                var opt = ConfigStore.ToOptions(node, new CliState { LogLevel = cli.LogLevel });
+                var opt = ConfigStore.ToOptions(node, ForNode(cli));
                 var client = new TunnelClient(opt, new Log(opt.LogLevel, node.Name));
                 var ep = client.Listen();
                 st.Local = $"{ep.Address}:{ep.Port}";
@@ -94,17 +104,29 @@ internal static class UpRunner
             return 1;
         }
 
-        // 2) Probe each bound node once so a bad token / unreachable server is visible now,
-        //    not on the first ssh attempt.
+        // 2) Start every accept loop right away. The probe below runs on its own WebSocket and
+        //    must never gate accepting: one slow / unreachable node would otherwise leave
+        //    every healthy node's ssh stuck in the kernel backlog until its probe times out.
+        var relays = running
+            .Select(r => RunOne(r.Node, r.Client, r.State, log))
+            .ToList();
+
+        // 3) Probe each bound node once so a bad token / unreachable server is visible now,
+        //    not on the first ssh attempt. Runs concurrently with the accept loops.
+        Task probes = Task.CompletedTask;
         if (!cli.NoProbe)
         {
-            await Task.WhenAll(running.Select(async r =>
-            {
+            foreach (var r in running)
                 r.State.Probe = UpNodeStatus.ProbePending;
+            UpStatusStore.Save(status);
+
+            probes = Task.WhenAll(running.Select(async r =>
+            {
                 var result = await r.Client.ProbeAsync(AppShutdown.Token).ConfigureAwait(false);
                 if (result.Ok)
                 {
                     r.State.Probe = UpNodeStatus.ProbeOk;
+                    r.State.Error = null;
                     log.Info($"{r.Node.Name}: probe ok ({r.State.Local} → {r.State.Remote})");
                 }
                 else
@@ -113,19 +135,18 @@ internal static class UpRunner
                     r.State.Error = result.Error;
                     log.Warn($"{r.Node.Name}: probe failed: {result.Error} (listener stays up, will retry per connection)");
                 }
-            })).ConfigureAwait(false);
-
-            UpStatusStore.Save(status);
+                UpStatusStore.Save(status);
+            }));
         }
 
         var failed = status.Nodes.Values.Count(s => s.State == UpNodeStatus.Failed);
         log.Info($"{running.Count} listening, {failed} failed. stop: veil down");
 
-        // 3) Relay until cancelled.
+        // 4) Relay until cancelled.
         try
         {
-            await Task.WhenAll(running.Select(r => RunOne(r.Node, r.Client, r.State, log)))
-                .ConfigureAwait(false);
+            try { await probes.ConfigureAwait(false); } catch { /* per-node errors are already recorded */ }
+            await Task.WhenAll(relays).ConfigureAwait(false);
         }
         finally
         {
@@ -133,6 +154,33 @@ internal static class UpRunner
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Tunnel flags that apply equally to every node are carried over from the <c>up</c>
+    /// command line; per-node identity (server/token/local/remote) stays in the config.
+    /// </summary>
+    private static CliState ForNode(CliState cli) => new()
+    {
+        LogLevel = cli.LogLevel,
+        Insecure = cli.Insecure,
+        Reconnect = cli.Reconnect,
+        ReconnectDelay = cli.ReconnectDelay,
+        ConnectTimeout = cli.ConnectTimeout,
+        BufferSize = cli.BufferSize
+    };
+
+    private static void RejectSingleNodeFlags(CliState cli)
+    {
+        var bad = new List<string>();
+        if (!string.IsNullOrWhiteSpace(cli.Server)) bad.Add("--server");
+        if (!string.IsNullOrWhiteSpace(cli.Token)) bad.Add("--token");
+        if (!string.IsNullOrWhiteSpace(cli.Local)) bad.Add("--local");
+        if (!string.IsNullOrWhiteSpace(cli.Remote)) bad.Add("--remote");
+        if (bad.Count > 0)
+            throw new ArgumentException(
+                $"{string.Join(", ", bad)}: single-node only, not accepted by `up`. " +
+                "Use `veil start <name> ...` or set the value per node in the config.");
     }
 
     private static async Task RunOne(NodeConfig node, TunnelClient client, UpNodeStatus st, Log log)
@@ -171,10 +219,14 @@ internal sealed class UpStatus
 
 internal sealed class UpNodeStatus
 {
+    /// <summary>Selected for this run, listener not bound yet (startup window).</summary>
+    public const string Pending = "pending";
     public const string Listening = "listening";
     public const string Failed = "failed";
 
     public const string ProbeSkipped = "skipped";
+    /// <summary>Status file unavailable; only the port tells us the node is up.</summary>
+    public const string ProbeUnknown = "unknown";
     public const string ProbePending = "pending";
     public const string ProbeOk = "ok";
     public const string ProbeFailed = "failed";

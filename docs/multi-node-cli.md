@@ -25,14 +25,15 @@
 ```text
 veil up [name...] [-d] [--no-probe]   启动所有 enabled 节点（或点名的节点），同一进程
 veil down                              停掉后台 up（等价 veil service stop up）
-veil status [name] [--json]            每个节点：listening / running / failed / port-busy / stopped
+veil status [name] [--json]            每个节点：listening / starting / running / failed / port-busy / stopped
 veil service install up                登录时自动 veil up（systemd veil-up.service / Windows 任务 Veil-up）
 ```
 
 - 点名启动时忽略 `enabled`，显式优先。
 - `up` 已在跑时再 `up` → 报错并给出 PID，退出码 2。
-- `status <name>` 退出码：0 运行中，3 未运行，2 节点不存在；不带名字总是 0。
+- `status <name>` 退出码：0 运行中（含 `starting`），3 未运行，2 节点不存在；不带名字总是 0。
 - `veil start <name>` / `veil_c <name>` / `-d` 单节点行为不变。
+- `up` 接受对所有节点一致的隧道参数：`-k`、`--connect-timeout`、`--reconnect-delay`、`--no-reconnect`、`--buffer`，`-d` 时原样传给子进程。`--server` / `--token` / `--local` / `--remote` 只对单节点有意义，`up` 直接拒绝（退出码 2），避免被静默忽略。
 
 ## 3. 配置
 
@@ -44,7 +45,7 @@ veil service install up                登录时自动 veil up（systemd veil-up
 }
 ```
 
-- `enabled` 默认 `true`。
+- `enabled` 默认 `true`，和其他字段一样可由 `defaults` 继承：`"defaults": { "enabled": false }` 后按节点 opt-in。
 - `tokenFile` 改为**启动时**才读取；文件缺失只让该节点失败，`list` / `status` 仍能显示全部节点，并标出 `token file missing`。
 - `token` / `tokenFile` 作为一组继承 `defaults`：节点自己写了任一个，就不再继承 `defaults` 的另一个。
 - 旧配置无需改动。
@@ -75,16 +76,20 @@ veil service install up                登录时自动 veil up（systemd veil-up
 | 文件 | 写入者 | 用途 |
 |------|--------|------|
 | `veil-up.pid` | `up`（前台或 `-d`） | 单实例、`down` |
-| `veil-up.log` | `up -d` | 各节点日志带 `[name]` 前缀；超过 5 MB 轮转到 `.1` |
+| `veil-up.log` | `up -d` | 各节点日志带 `[name]` 前缀；运行中每次写入都检查大小，超过 5 MB 轮转到 `.1`（长跑也不会无限增长） |
 | `veil-up.status.json` | `up` | 每节点 state / probe / error；`status` 读它 |
 | `veil-{name}.pid` / `.log` | `veil start <name> -d` | 不变 |
 
-`status` 判定顺序：`up` 存活且状态文件含该节点 → 用状态文件；否则 `veil-{name}.pid` 存活 → `running`；否则本地端口被别的进程占 → `port-busy`；否则 `stopped`。PID 存活判定同时校验进程名是 `veil`，避免重启后 PID 被复用造成假在线。`status` **不会**向隧道端口发连接（那会在服务端真的开一条会话），端口占用用 `IPGlobalProperties.GetActiveTcpListeners()` 查。
+`up` 启动顺序：写 `veil-up.pid` → 立刻写状态文件（所有节点 `pending`）→ 逐个绑端口 → 所有 accept 循环立即开始 → 并行探测。探测和 accept 互不阻塞：一个节点服务器不通，其他节点的 `ssh` 不会等它超时。
+
+`status` 判定顺序：`up` 存活且状态文件含该节点 → 用状态文件（`pending` 显示为 `starting`）；`veil-up.pid` 存活但状态文件缺失且本地端口在监听 → `listening`（via up，probe `unknown`）；否则 `veil-{name}.pid` 存活 → `running`；否则本地端口被别的进程占 → `port-busy`；否则 `stopped`。PID 存活判定同时校验进程名是 `veil` / `veil_c`；进程名为 `dotnet` 时还要求命令行含 `Veil.Client` / `veil.dll`（Linux 读 `/proc/<pid>/cmdline`），避免 PID 被别的 dotnet 进程复用造成假在线。`status` **不会**向隧道端口发连接（那会在服务端真的开一条会话），端口占用用 `IPGlobalProperties.GetActiveTcpListeners()` 查。
 
 ## 6. 守护与服务
 
 - `up -d` 复用现有 `SpawnDaemon`；子进程 cwd 是家目录，因此 `--config` 会被固定成绝对路径（包括通过 `./veil.json` 找到的配置），否则子进程找不到文件。
-- Linux 装了 `veil-up.service` 后，`up -d` 直接转 `systemctl --user start veil-up.service`，避免和 `Restart=always` 打架。
+- 子进程的节点名列表只来自 `up` 动词后面的位置参数；`service start|restart up` 等路径传空列表（= 全部 enabled），不会把 `service start` 当成节点名。
+- `service install` 只写当前要装的那个单元文件（`veil.service` / `veil@.service` / `veil-up.service`），`uninstall` 删掉它（`veil@.service` 模板在还有别的实例 enabled 时保留）。
+- "这个单元归 systemd 管"的判定是：单元文件存在 **且** `systemctl --user is-enabled` 或 `is-active` 成功。满足时 `up -d` 转 `systemctl --user start veil-up.service`、`down` 转 `stop`，避免和 `Restart=always` 打架；不满足（比如磁盘上只是残留了一个文件）就走 PID 文件路径，不会漏杀之前 `up -d` 起的进程。
 - `down` 杀进程后顺手删状态文件（被 kill 的进程自己清不掉）。
 - Windows 下 `Kill(entireProcessTree)` 无优雅关闭；隧道是 TCP 转发，连接掉了即可，无需刷盘。
 

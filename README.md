@@ -433,10 +433,10 @@ veil_c up home office   # 只启动这几个（忽略 enabled）
 
 - `default`：`veil_c` 不带名字时用的节点
 - `defaults`：所有节点的缺省值，节点字段覆盖它
-- `enabled`：默认 `true`；`false` 的节点 `veil_c up` 会跳过，但仍可按名字单独启动
+- `enabled`：默认 `true`；`false` 的节点 `veil_c up` 会跳过，但仍可按名字单独启动。也可写在 `defaults` 里统一关掉，再逐个节点 `"enabled": true` 打开
 - `token` 支持 `${ENV}` / `$ENV`；也可用 `tokenFile` 指向只含密钥的文件（启动时才读取）
 - `local` 可以是数字端口或 `host:port`；多节点同时 `up` 时端口不能重复
-- 命令行参数覆盖配置（例如 `veil_c -l 3333`）
+- 单节点命令的命令行参数覆盖配置（例如 `veil_c -l 3333`）。`up` 只接受对所有节点同样生效的参数（`-k`、`--connect-timeout`、`--reconnect-delay`、`--no-reconnect`、`--buffer`），`--server` / `--token` / `--local` / `--remote` 是单节点参数，`up` 会拒绝
 - 完整示例：`samples/veil.client.config.example.json`
 
 `veil start [name]` 与 `veil_c [name]` 相同。
@@ -462,7 +462,7 @@ veil_c status
 veil_c down
 ```
 
-- 单元文件写在 `~/.config/systemd/user/`，`Restart=always`
+- 单元文件写在 `~/.config/systemd/user/`，`Restart=always`；只写当前安装的那个单元，`uninstall` 会把它删掉。只有单元处于 enabled / active 时 `up -d` / `down` / `service *` 才转交 systemd，否则走 PID 文件
 - `veil service install --linger` 会 `loginctl enable-linger`，没登录也会拉起
 - 守护进程日志 / PID / 状态：`~/.local/state/veil/`（Windows：`%LOCALAPPDATA%\veil\`）；日志超过 5 MB 时轮转一份 `.1`
 - Windows 的 `service install up` 会建一个登录时启动的计划任务 `Veil-up`

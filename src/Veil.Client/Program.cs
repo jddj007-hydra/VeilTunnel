@@ -219,6 +219,8 @@ Config mode (recommended):
   veil_c up                   start every enabled node in one process (foreground)
   veil_c up -d                same, detached (log/pid under the state dir)
   veil_c up home office       only these nodes (ignores "enabled")
+                              up takes -k/--connect-timeout/--reconnect-delay/--no-reconnect/--buffer;
+                              --server/--token/--local/--remote are single-node only
   veil_c down                 stop the detached "up" process
   veil_c status [name]        per-node state (--json for scripts)
   veil_c list                 list nodes

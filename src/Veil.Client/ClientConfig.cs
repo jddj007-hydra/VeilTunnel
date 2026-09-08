@@ -364,7 +364,7 @@ internal static class ConfigStore
         return new NodeConfig
         {
             Name = name,
-            Enabled = ReadBool(obj, "enabled") ?? true,
+            Enabled = ReadBool(obj, "enabled") ?? fallback?.Enabled ?? true,
             Server = server ?? fallback?.Server,
             Token = ownToken ? token : fallback?.Token,
             TokenFile = ownToken ? tokenFile : fallback?.TokenFile,

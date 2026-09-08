@@ -28,6 +28,12 @@ internal static class StatusCommand
         }
 
         var up = UpStatusStore.TryLoadLive();
+        // A live `veil up` whose status file is missing / unreadable (very early startup, or
+        // the file was removed). Its listeners are ours, not "another process".
+        var upPidOnly = up is null &&
+                        ServiceManager.TryReadAlivePid(ServiceManager.PidPath(UpRunner.Key), out var upPid)
+            ? upPid
+            : (int?)null;
         var listening = ListeningPorts();
         var rows = new List<NodeRow>();
 
@@ -35,7 +41,7 @@ internal static class StatusCommand
         {
             if (filter is not null && !node.Name.Equals(filter, StringComparison.OrdinalIgnoreCase))
                 continue;
-            rows.Add(Describe(node, cfg, up, listening));
+            rows.Add(Describe(node, cfg, up, upPidOnly, listening));
         }
 
         if (cli.Json)
@@ -43,22 +49,26 @@ internal static class StatusCommand
             var doc = new
             {
                 config = cfg.Path,
-                up = up is null ? null : new { pid = up.Pid, startedAt = up.StartedAt, updatedAt = up.UpdatedAt },
+                up = up is not null
+                    ? new { pid = up.Pid, startedAt = (DateTimeOffset?)up.StartedAt, updatedAt = (DateTimeOffset?)up.UpdatedAt }
+                    : upPidOnly is { } p
+                        ? new { pid = p, startedAt = (DateTimeOffset?)null, updatedAt = (DateTimeOffset?)null }
+                        : null,
                 nodes = rows
             };
             Console.WriteLine(JsonSerializer.Serialize(doc, JsonOpts));
         }
         else
         {
-            PrintTable(cfg, up, rows);
+            PrintTable(cfg, up, upPidOnly, rows);
         }
 
         if (filter is null)
             return 0;
-        return rows[0].State is NodeRow.Listening or NodeRow.Running ? 0 : 3;
+        return rows[0].State is NodeRow.Listening or NodeRow.Running or NodeRow.Starting ? 0 : 3;
     }
 
-    private static NodeRow Describe(NodeConfig node, ClientConfig cfg, UpStatus? up, HashSet<int> listening)
+    private static NodeRow Describe(NodeConfig node, ClientConfig cfg, UpStatus? up, int? upPidOnly, HashSet<int> listening)
     {
         var row = new NodeRow
         {
@@ -81,12 +91,27 @@ internal static class StatusCommand
 
         if (up is not null && up.Nodes.TryGetValue(node.Name, out var st))
         {
-            row.State = st.State == UpNodeStatus.Listening ? NodeRow.Listening : NodeRow.Failed;
+            row.State = st.State switch
+            {
+                UpNodeStatus.Listening => NodeRow.Listening,
+                UpNodeStatus.Pending => NodeRow.Starting,
+                _ => NodeRow.Failed
+            };
             row.Via = "up";
             row.Pid = up.Pid;
             row.Local = st.Local ?? row.Local;
             row.Probe = st.Probe;
             row.Error = st.Error;
+            return row;
+        }
+
+        // Live `veil up` but no status file: a bound port is ours, don't call it busy.
+        if (upPidOnly is { } upPid && port is not null && listening.Contains(port.Value))
+        {
+            row.State = NodeRow.Listening;
+            row.Via = "up";
+            row.Pid = upPid;
+            row.Probe = UpNodeStatus.ProbeUnknown;
             return row;
         }
 
@@ -110,12 +135,14 @@ internal static class StatusCommand
         return row;
     }
 
-    private static void PrintTable(ClientConfig cfg, UpStatus? up, List<NodeRow> rows)
+    private static void PrintTable(ClientConfig cfg, UpStatus? up, int? upPidOnly, List<NodeRow> rows)
     {
         Console.WriteLine($"Config: {cfg.Path}");
-        Console.WriteLine(up is null
-            ? "Up:     not running"
-            : $"Up:     pid={up.Pid} since {up.StartedAt:yyyy-MM-dd HH:mm:ss}");
+        Console.WriteLine(up is not null
+            ? $"Up:     pid={up.Pid} since {up.StartedAt:yyyy-MM-dd HH:mm:ss}"
+            : upPidOnly is { } p
+                ? $"Up:     pid={p} (no status file yet)"
+                : "Up:     not running");
         Console.WriteLine();
 
         if (rows.Count == 0)
@@ -141,6 +168,7 @@ internal static class StatusCommand
                     UpNodeStatus.ProbePending => "probing…",
                     _ => ""
                 },
+                NodeRow.Starting => "starting…",
                 NodeRow.Running => $"pid {r.Pid} (veil start -d)",
                 NodeRow.Failed or NodeRow.PortBusy => r.Error ?? "",
                 _ => r.Token == "none" ? "no token" : r.Token == "file (missing)" ? "token file missing" : ""
@@ -176,6 +204,7 @@ internal static class StatusCommand
     private sealed class NodeRow
     {
         public const string Listening = "listening";
+        public const string Starting = "starting";
         public const string Running = "running";
         public const string Failed = "failed";
         public const string PortBusy = "port-busy";

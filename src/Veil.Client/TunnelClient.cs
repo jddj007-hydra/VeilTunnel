@@ -101,12 +101,15 @@ internal sealed class TunnelClient
             if (status != Protocol.StatusOk)
                 return ProbeResult.Fail($"server rejected tunnel: status={status} {msg}");
 
+            // Best-effort polite close, bounded: a wedged peer must not hold the probe open.
             try
             {
-                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "probe", CancellationToken.None)
+                using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                closeCts.CancelAfter(_opt.ConnectTimeout);
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "probe", closeCts.Token)
                     .ConfigureAwait(false);
             }
-            catch { /* ignore */ }
+            catch { /* ignore — result is already known */ }
 
             return ProbeResult.Success();
         }
