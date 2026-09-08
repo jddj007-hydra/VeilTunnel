@@ -13,7 +13,30 @@ internal sealed class ClientConfig
 
     public IEnumerable<string> Names => Nodes.Keys.OrderBy(n => n, StringComparer.OrdinalIgnoreCase);
 
+    public IEnumerable<NodeConfig> Ordered =>
+        Nodes.Values.OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase);
+
     public bool TryGet(string name, out NodeConfig node) => Nodes.TryGetValue(name, out node!);
+
+    /// <summary>
+    /// Nodes selected for <c>veil up</c>: the explicitly named ones (even if disabled),
+    /// or every node with <c>enabled != false</c> when no names are given.
+    /// </summary>
+    public IReadOnlyList<NodeConfig> SelectForUp(IReadOnlyList<string> names)
+    {
+        if (names.Count == 0)
+            return Ordered.Where(n => n.Enabled).ToList();
+
+        var list = new List<NodeConfig>();
+        foreach (var name in names)
+        {
+            var node = Resolve(name);
+            if (!list.Contains(node))
+                list.Add(node);
+        }
+
+        return list;
+    }
 
     public NodeConfig Resolve(string? name)
     {
@@ -46,8 +69,15 @@ internal sealed class ClientConfig
 internal sealed class NodeConfig
 {
     public required string Name { get; init; }
+    public bool Enabled { get; init; } = true;
     public string? Server { get; init; }
+
+    /// <summary>Inline token (env-expanded). Not resolved from <see cref="TokenFile"/> until start.</summary>
     public string? Token { get; init; }
+
+    /// <summary>Path to a file holding the token; read lazily by <see cref="ConfigStore.ResolveToken"/>.</summary>
+    public string? TokenFile { get; init; }
+
     public string? Local { get; init; }
     public string? Remote { get; init; }
     public bool? Reconnect { get; init; }
@@ -120,7 +150,7 @@ internal static class ConfigStore
 
     public static ClientConfig Load(string path)
     {
-        path = ExpandHome(path);
+        path = Path.GetFullPath(ExpandHome(path));
         if (!File.Exists(path))
             throw new ArgumentException($"Config not found: {path}");
 
@@ -232,7 +262,8 @@ internal static class ConfigStore
             "office": {
               "server": "wss://office.example.com/api/v1/stream",
               "token": "change-me",
-              "local": 2223
+              "local": 2223,
+              "enabled": false
             }
           }
         }
@@ -241,7 +272,7 @@ internal static class ConfigStore
     public static ClientOptions ToOptions(NodeConfig? node, CliState cli)
     {
         var server = FirstNonEmpty(cli.Server, node?.Server);
-        var token = FirstNonEmpty(cli.Token, node?.Token);
+        var token = FirstNonEmpty(cli.Token, ResolveToken(node));
         var local = FirstNonEmpty(cli.Local, node?.Local);
         var remote = FirstNonEmpty(cli.Remote, node?.Remote, "127.0.0.1:22")!;
 
@@ -285,31 +316,58 @@ internal static class ConfigStore
         };
     }
 
+    /// <summary>
+    /// Resolve the effective token for a node: inline value first, else the contents of
+    /// <c>tokenFile</c>. Deferred to start time so a missing file only breaks that node.
+    /// </summary>
+    public static string? ResolveToken(NodeConfig? node)
+    {
+        if (node is null)
+            return null;
+        if (!string.IsNullOrWhiteSpace(node.Token))
+            return node.Token;
+        if (string.IsNullOrWhiteSpace(node.TokenFile))
+            return null;
+
+        var tf = ExpandHome(ExpandEnv(node.TokenFile) ?? node.TokenFile);
+        if (!File.Exists(tf))
+            throw new ArgumentException($"tokenFile not found for node '{node.Name}': {tf}");
+        return File.ReadAllText(tf).Trim();
+    }
+
+    /// <summary>Where the token comes from, for display. Never returns the secret.</summary>
+    public static string DescribeTokenSource(NodeConfig node)
+    {
+        if (!string.IsNullOrWhiteSpace(node.Token))
+            return "inline";
+        if (!string.IsNullOrWhiteSpace(node.TokenFile))
+        {
+            var tf = ExpandHome(ExpandEnv(node.TokenFile) ?? node.TokenFile);
+            return File.Exists(tf) ? "file" : "file (missing)";
+        }
+
+        return "none";
+    }
+
     private static NodeConfig ParseNode(string name, JsonElement obj, NodeConfig? fallback)
     {
-        var token = ReadString(obj, "token");
+        var token = ExpandEnv(ReadString(obj, "token"));
         var tokenFile = ReadString(obj, "tokenFile") ?? ReadString(obj, "token_file");
-        if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenFile))
-        {
-            var tf = ExpandHome(ExpandEnv(tokenFile) ?? tokenFile);
-            if (!File.Exists(tf))
-                throw new ArgumentException($"tokenFile not found for node '{name}': {tf}");
-            token = File.ReadAllText(tf).Trim();
-        }
-        else if (!string.IsNullOrWhiteSpace(token))
-        {
-            token = ExpandEnv(token);
-        }
 
         var server = ExpandEnv(ReadString(obj, "server"));
         var local = ReadLocal(obj) ?? fallback?.Local;
         var remote = ExpandEnv(ReadString(obj, "remote")) ?? fallback?.Remote;
 
+        // A node's own token/tokenFile pair wins as a unit; otherwise inherit both from defaults.
+        var ownToken = !string.IsNullOrWhiteSpace(token) || !string.IsNullOrWhiteSpace(tokenFile);
+
         return new NodeConfig
         {
             Name = name,
+            Enabled = ReadBool(obj, "enabled") ?? true,
             Server = server ?? fallback?.Server,
-            Token = string.IsNullOrWhiteSpace(token) ? fallback?.Token : token,
+            Token = ownToken ? token : fallback?.Token,
+            TokenFile = ownToken ? tokenFile : fallback?.TokenFile,
             Local = local,
             Remote = remote,
             Reconnect = ReadBool(obj, "reconnect") ?? fallback?.Reconnect,

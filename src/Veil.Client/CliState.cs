@@ -6,6 +6,8 @@ internal sealed class CliState
     public bool Force { get; set; }
     public bool Daemon { get; set; }
     public bool Linger { get; set; }
+    public bool Json { get; set; }
+    public bool NoProbe { get; set; }
     public string? PidFile { get; set; }
     public string? LogFile { get; set; }
     public string? ConfigPath { get; set; }
@@ -50,6 +52,12 @@ internal sealed class CliState
                     break;
                 case "--linger":
                     s.Linger = true;
+                    break;
+                case "--json":
+                    s.Json = true;
+                    break;
+                case "--no-probe":
+                    s.NoProbe = true;
                     break;
                 case "--pid-file":
                     s.PidFile = Next();

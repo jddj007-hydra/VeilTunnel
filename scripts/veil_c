@@ -1,6 +1,6 @@
 #!/bin/sh
 # Launch the default (or named) node from config.
-# Usage: veil_c [node] [options]   |   veil_c list   |   veil_c init
+# Usage: veil_c [node] [options]   |   veil_c up|down|status   |   veil_c list   |   veil_c init
 set -eu
 
 dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -15,7 +15,7 @@ fi
 
 cmd=${1:-}
 case "$cmd" in
-    list|ls|nodes|init|help|start|service|svc|-h|--help)
+    up|down|status|list|ls|nodes|init|help|start|service|svc|-h|--help)
         exec "$veil" "$@"
         ;;
     *)

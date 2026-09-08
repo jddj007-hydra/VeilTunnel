@@ -35,31 +35,50 @@ internal static class ServiceManager
 """
 Veil client background service
 
-  veil service install [node]     install and start (systemd user unit / Windows logon task)
-  veil service uninstall [node]
-  veil service start|stop|restart|status [node]
-  veil service logs [node]
+  veil service install up         run "veil up" (all enabled nodes) at login   ← recommended
+  veil service install [node]     run a single node at login
+  veil service uninstall [up|node]
+  veil service start|stop|restart|status [up|node]
+  veil service logs [up|node]
 
-  veil_c -d                       daemonize the default node (no systemd)
-  veil_c office -d                daemonize a named node
+  veil_c up -d                    detach "veil up" without systemd / task scheduler
+  veil_c down                     stop it
+  veil_c office -d                daemonize a single named node
 
-Linux uses a systemd --user unit (veil.service or veil@node.service).
+Linux uses a systemd --user unit (veil-up.service, veil.service or veil@node.service).
 Windows creates a logon scheduled task. --daemon works on both.
 """);
         return 0;
     }
 
+    /// <summary>Detach <c>veil start [node]</c> as a background process.</summary>
     public static int SpawnDaemon(CliState cli)
+        => SpawnDaemon(cli, cli.Node, BuildStartArgs(cli), $"node={cli.Node ?? "(default)"}", "veil service stop" + (cli.Node is null ? "" : " " + cli.Node));
+
+    /// <summary>Detach <c>veil up [names]</c> as a background process (one process, all nodes).</summary>
+    public static int SpawnUpDaemon(CliState cli)
     {
-        var node = cli.Node;
-        var pidPath = string.IsNullOrWhiteSpace(cli.PidFile) ? PidPath(node) : ConfigStore.ExpandHome(cli.PidFile);
-        var logPath = string.IsNullOrWhiteSpace(cli.LogFile) ? LogPath(node) : ConfigStore.ExpandHome(cli.LogFile);
+        if (OperatingSystem.IsLinux() && HasSystemdUser() && UnitFileExists(UpRunner.Key))
+            return Systemctl("start", UnitName(UpRunner.Key));
+        return SpawnDaemon(cli, UpRunner.Key, BuildUpArgs(cli), "up", "veil down");
+    }
+
+    public static int Down(CliState cli)
+    {
+        var r = Stop(cli, UpRunner.Key);
+        UpStatusStore.Delete(); // the process was killed, it could not clean up itself
+        return r;
+    }
+
+    private static int SpawnDaemon(CliState cli, string? key, List<string> args, string label, string stopHint)
+    {
+        var pidPath = string.IsNullOrWhiteSpace(cli.PidFile) ? PidPath(key) : ConfigStore.ExpandHome(cli.PidFile);
+        var logPath = string.IsNullOrWhiteSpace(cli.LogFile) ? LogPath(key) : ConfigStore.ExpandHome(cli.LogFile);
 
         if (TryReadAlivePid(pidPath, out var existing))
             throw new ArgumentException($"already running (pid {existing}, {pidPath})");
 
         var exe = ResolveClientExe();
-        var args = BuildStartArgs(cli);
         Directory.CreateDirectory(Path.GetDirectoryName(pidPath)!);
         Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
 
@@ -97,12 +116,15 @@ Windows creates a logon scheduled task. --daemon works on both.
                 $"daemon exited immediately (code {p.ExitCode}). See {logPath}");
         }
 
-        Console.WriteLine($"started pid={p.Id} node={node ?? "(default)"}");
+        Console.WriteLine($"started pid={p.Id} {label}");
         Console.WriteLine($"log  {logPath}");
         Console.WriteLine($"pid  {pidPath}");
-        Console.WriteLine("stop: veil service stop" + (node is null ? "" : " " + node));
+        Console.WriteLine($"stop: {stopHint}");
         return 0;
     }
+
+    /// <summary>Keep at most one rotated copy so daemon logs cannot grow without bound.</summary>
+    private const long MaxLogBytes = 5 * 1024 * 1024;
 
     public static void ApplyIoRedirect()
     {
@@ -110,15 +132,31 @@ Windows creates a logon scheduled task. --daemon works on both.
         if (string.IsNullOrWhiteSpace(log))
             return;
 
-        Directory.CreateDirectory(Path.GetDirectoryName(ConfigStore.ExpandHome(log))!);
+        var path = ConfigStore.ExpandHome(log);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        RotateIfLarge(path);
         var fs = new FileStream(
-            ConfigStore.ExpandHome(log),
+            path,
             FileMode.Append,
             FileAccess.Write,
             FileShare.ReadWrite);
         var writer = new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = true };
         Console.SetOut(writer);
         Console.SetError(writer);
+    }
+
+    private static void RotateIfLarge(string path)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (fi.Exists && fi.Length > MaxLogBytes)
+                File.Move(path, path + ".1", overwrite: true);
+        }
+        catch
+        {
+            // best effort
+        }
     }
 
     public static void WriteOwnPid(string? explicitPath)
@@ -178,8 +216,14 @@ Windows creates a logon scheduled task. --daemon works on both.
         EnsureNodeName(node);
         if (OperatingSystem.IsLinux() && HasSystemdUser())
             return Systemctl("start", UnitName(node));
-        return SpawnDaemon(WithNode(cli, node));
+        return Spawn(cli, node);
     }
+
+    private static int Spawn(CliState cli, string? node)
+        => IsUp(node) ? SpawnUpDaemon(cli) : SpawnDaemon(WithNode(cli, node));
+
+    private static bool IsUp(string? node)
+        => node is not null && node.Equals(UpRunner.Key, StringComparison.OrdinalIgnoreCase);
 
     private static int Stop(CliState cli, string? node)
     {
@@ -195,7 +239,7 @@ Windows creates a logon scheduled task. --daemon works on both.
         if (OperatingSystem.IsLinux() && HasSystemdUser() && UnitFileExists(node))
             return Systemctl("restart", UnitName(node));
         StopPid(cli, node);
-        return SpawnDaemon(WithNode(cli, node));
+        return Spawn(cli, node);
     }
 
     private static int Status(CliState cli, string? node)
@@ -239,7 +283,7 @@ Windows creates a logon scheduled task. --daemon works on both.
         if (!HasSystemdUser())
         {
             Console.Error.WriteLine("systemd --user is not available; starting as a daemon instead.");
-            return SpawnDaemon(WithNode(cli, node));
+            return Spawn(cli, node);
         }
 
         var dir = UnitDir();
@@ -256,7 +300,7 @@ Windows creates a logon scheduled task. --daemon works on both.
             TryLinger();
 
         Console.WriteLine($"installed {unit}");
-        Console.WriteLine($"unit  {Path.Combine(dir, node is null ? "veil.service" : "veil@.service")}");
+        Console.WriteLine($"unit  {Path.Combine(dir, node is null ? "veil.service" : IsUp(node) ? "veil-up.service" : "veil@.service")}");
         Console.WriteLine("stop:    veil service stop" + (node is null ? "" : " " + node));
         Console.WriteLine("logs:    veil service logs" + (node is null ? "" : " " + node));
         Console.WriteLine("disable: veil service uninstall" + (node is null ? "" : " " + node));
@@ -323,15 +367,35 @@ Windows creates a logon scheduled task. --daemon works on both.
             WantedBy=default.target
             """;
 
+        var upUnit = $"""
+            [Unit]
+            Description=Veil WebSocket TCP tunnel client (all enabled nodes)
+            After=network-online.target
+            Wants=network-online.target
+
+            [Service]
+            Type=simple
+            ExecStart={Quote(exe)} up{configArg}
+            Restart=always
+            RestartSec=3
+            KillSignal=SIGTERM
+            TimeoutStopSec=15
+            WorkingDirectory=%h
+
+            [Install]
+            WantedBy=default.target
+            """;
+
         File.WriteAllText(Path.Combine(dir, "veil.service"), defaultUnit + Environment.NewLine);
         File.WriteAllText(Path.Combine(dir, "veil@.service"), instanceUnit + Environment.NewLine);
+        File.WriteAllText(Path.Combine(dir, "veil-up.service"), upUnit + Environment.NewLine);
     }
 
     private static int InstallWindows(CliState cli, string? node)
     {
         var exe = ResolveClientExe();
-        var args = new StringBuilder("start");
-        if (!string.IsNullOrWhiteSpace(node))
+        var args = new StringBuilder(IsUp(node) ? "up" : "start");
+        if (!string.IsNullOrWhiteSpace(node) && !IsUp(node))
             args.Append(' ').Append(node);
         if (!string.IsNullOrWhiteSpace(cli.ConfigPath))
             args.Append(" --config ").Append(Quote(ConfigStore.ExpandHome(cli.ConfigPath)));
@@ -343,7 +407,7 @@ Windows creates a logon scheduled task. --daemon works on both.
         {
             Console.Error.WriteLine(r.Text);
             Console.Error.WriteLine("schtasks failed; starting as a daemon instead.");
-            return SpawnDaemon(WithNode(cli, node));
+            return Spawn(cli, node);
         }
 
         RunTool("schtasks", "/Run", "/TN", task);
@@ -437,7 +501,9 @@ Windows creates a logon scheduled task. --daemon works on both.
         var dir = UnitDir();
         return node is null
             ? File.Exists(Path.Combine(dir, "veil.service"))
-            : File.Exists(Path.Combine(dir, "veil@.service"));
+            : IsUp(node)
+                ? File.Exists(Path.Combine(dir, "veil-up.service"))
+                : File.Exists(Path.Combine(dir, "veil@.service"));
     }
 
     private static void TryLinger()
@@ -469,11 +535,7 @@ Windows creates a logon scheduled task. --daemon works on both.
         var a = new List<string> { "start" };
         if (!string.IsNullOrWhiteSpace(cli.Node))
             a.Add(cli.Node);
-        if (!string.IsNullOrWhiteSpace(cli.ConfigPath))
-        {
-            a.Add("--config");
-            a.Add(cli.ConfigPath);
-        }
+        AddConfigArg(a, cli);
         if (!string.IsNullOrWhiteSpace(cli.Server))
         {
             a.Add("--server");
@@ -498,6 +560,33 @@ Windows creates a logon scheduled task. --daemon works on both.
             a.Add("--no-reconnect");
         if (cli.Insecure == true)
             a.Add("--insecure");
+        if (cli.LogLevel == LogLevel.Debug)
+            a.Add("-v");
+        if (cli.LogLevel == LogLevel.Warn)
+            a.Add("-q");
+        return a;
+    }
+
+    /// <summary>
+    /// The daemon runs with the home directory as cwd, so pin the config to an absolute path.
+    /// Also pins a config that was only found via ./veil.json so the child sees the same file.
+    /// </summary>
+    private static void AddConfigArg(List<string> a, CliState cli)
+    {
+        var path = ConfigStore.FindExisting(cli.ConfigPath);
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        a.Add("--config");
+        a.Add(Path.GetFullPath(path));
+    }
+
+    internal static List<string> BuildUpArgs(CliState cli)
+    {
+        var a = new List<string> { "up" };
+        a.AddRange(cli.Positionals.Skip(1));
+        AddConfigArg(a, cli);
+        if (cli.NoProbe)
+            a.Add("--no-probe");
         if (cli.LogLevel == LogLevel.Debug)
             a.Add("-v");
         if (cli.LogLevel == LogLevel.Warn)
@@ -556,7 +645,9 @@ Windows creates a logon scheduled task. --daemon works on both.
         => Path.Combine(StateDir(), string.IsNullOrWhiteSpace(node) ? "veil.log" : $"veil-{node}.log");
 
     internal static string UnitName(string? node)
-        => string.IsNullOrWhiteSpace(node) ? "veil.service" : $"veil@{node}.service";
+        => string.IsNullOrWhiteSpace(node) ? "veil.service"
+            : IsUp(node) ? "veil-up.service"
+            : $"veil@{node}.service";
 
     internal static string TaskName(string? node)
         => string.IsNullOrWhiteSpace(node) ? "Veil" : $"Veil-{node}";
@@ -569,17 +660,33 @@ Windows creates a logon scheduled task. --daemon works on both.
             throw new ArgumentException($"invalid node name '{node}' (use letters, digits, _ or -)");
     }
 
-    private static bool TryReadAlivePid(string path, out int pid)
+    internal static bool TryReadAlivePid(string path, out int pid)
     {
         pid = 0;
         if (!File.Exists(path))
             return false;
         if (!int.TryParse(File.ReadAllText(path).Trim(), out pid) || pid <= 0)
             return false;
+        return IsVeilProcessAlive(pid);
+    }
+
+    /// <summary>
+    /// Alive and actually a veil process. Guards against a stale PID file whose number was
+    /// reused by an unrelated process after reboot.
+    /// </summary>
+    internal static bool IsVeilProcessAlive(int pid)
+    {
+        if (pid <= 0)
+            return false;
         try
         {
-            var p = Process.GetProcessById(pid);
-            return !p.HasExited;
+            using var p = Process.GetProcessById(pid);
+            if (p.HasExited)
+                return false;
+            var name = p.ProcessName;
+            return name.Equals("veil", StringComparison.OrdinalIgnoreCase)
+                   || name.Equals("veil_c", StringComparison.OrdinalIgnoreCase)
+                   || name.Equals("dotnet", StringComparison.OrdinalIgnoreCase);
         }
         catch
         {

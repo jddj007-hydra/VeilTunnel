@@ -13,7 +13,8 @@
     "office": {
       "server": "wss://office.example.com/api/v1/stream",
       "token": "change-me",
-      "local": 2223
+      "local": 2223,
+      "enabled": false
     }
   }
 }

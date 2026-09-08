@@ -4,6 +4,9 @@ set "VEIL=%~dp0veil.exe"
 if not exist "%VEIL%" set "VEIL=veil.exe"
 
 if "%~1"=="" goto start
+if /I "%~1"=="up" goto passthru
+if /I "%~1"=="down" goto passthru
+if /I "%~1"=="status" goto passthru
 if /I "%~1"=="list" goto passthru
 if /I "%~1"=="ls" goto passthru
 if /I "%~1"=="nodes" goto passthru

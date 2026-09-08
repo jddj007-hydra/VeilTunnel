@@ -2,10 +2,15 @@ namespace Veil.Client;
 
 internal sealed class Log
 {
+    private static readonly object Gate = new();
     private readonly LogLevel _level;
-    private readonly object _gate = new();
+    private readonly string _prefix;
 
-    public Log(LogLevel level) => _level = level;
+    public Log(LogLevel level, string? prefix = null)
+    {
+        _level = level;
+        _prefix = string.IsNullOrEmpty(prefix) ? "" : $"[{prefix}] ";
+    }
 
     public void Error(string msg) => Write(LogLevel.Error, "ERR ", msg);
     public void Warn(string msg) => Write(LogLevel.Warn, "WARN", msg);
@@ -15,7 +20,7 @@ internal sealed class Log
     private void Write(LogLevel level, string tag, string msg)
     {
         if (level > _level) return;
-        lock (_gate)
+        lock (Gate)
         {
             var color = !Console.IsErrorRedirected;
             var prev = Console.ForegroundColor;
@@ -29,7 +34,7 @@ internal sealed class Log
                     _ => ConsoleColor.Cyan
                 };
             }
-            Console.Error.WriteLine($"{DateTimeOffset.Now:HH:mm:ss.fff} {tag} {msg}");
+            Console.Error.WriteLine($"{DateTimeOffset.Now:HH:mm:ss.fff} {tag} {_prefix}{msg}");
             if (color)
                 Console.ForegroundColor = prev;
         }

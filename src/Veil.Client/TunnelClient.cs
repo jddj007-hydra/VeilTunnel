@@ -14,6 +14,7 @@ internal sealed class TunnelClient
 {
     private readonly ClientOptions _opt;
     private readonly Log _log;
+    private TcpListener? _listener;
 
     public TunnelClient(ClientOptions opt, Log log)
     {
@@ -21,8 +22,15 @@ internal sealed class TunnelClient
         _log = log;
     }
 
-    public async Task RunAsync(CancellationToken ct)
+    /// <summary>
+    /// Bind the local listener. Separated from <see cref="RunAsync"/> so a caller running
+    /// several tunnels can tell "port in use" apart from "accept loop ended".
+    /// </summary>
+    public IPEndPoint Listen()
     {
+        if (_listener is not null)
+            return (IPEndPoint)_listener.LocalEndpoint;
+
         var (localHost, localPort) = ParseLocal(_opt.Local);
         var listener = new TcpListener(
             string.IsNullOrEmpty(localHost) || localHost is "0.0.0.0" or "*"
@@ -33,8 +41,93 @@ internal sealed class TunnelClient
             localPort);
 
         listener.Start();
+        _listener = listener;
         var node = string.IsNullOrEmpty(_opt.Node) ? "" : $" node={_opt.Node}";
         _log.Info($"listening on {DescribeListener(listener)} → {_opt.Remote} via {_opt.Server} (e2e crypto{node})");
+        return (IPEndPoint)listener.LocalEndpoint;
+    }
+
+    /// <summary>
+    /// One full control round-trip without relaying data: WS connect → E2E handshake →
+    /// sealed Open → status. Verifies reachability, TLS, token and that the server can
+    /// reach <c>remote</c>. The server-side TCP connection is closed right away.
+    /// </summary>
+    public async Task<ProbeResult> ProbeAsync(CancellationToken ct)
+    {
+        using var ws = CreateWebSocket();
+        try
+        {
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connectCts.CancelAfter(_opt.ConnectTimeout);
+            await ws.ConnectAsync(_opt.Server, connectCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return ProbeResult.Fail($"connect timeout after {_opt.ConnectTimeout.TotalSeconds:0}s");
+        }
+        catch (Exception ex)
+        {
+            return ProbeResult.Fail($"websocket connect failed: {Root(ex).Message}");
+        }
+
+        SessionCrypto? crypto = null;
+        try
+        {
+            using var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            opCts.CancelAfter(_opt.ConnectTimeout);
+            var c = opCts.Token;
+
+            crypto = await SessionCrypto.ClientHandshakeAsync(
+                (buf, k) => ReceiveIntoAsync(ws, buf, k),
+                (mem, k) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, k).AsTask(),
+                _opt.Token,
+                c).ConfigureAwait(false);
+
+            var sealedOpen = crypto.Seal(Protocol.EncodeOpen(_opt.Remote));
+            await ws.SendAsync(sealedOpen, WebSocketMessageType.Binary, true, c).ConfigureAwait(false);
+
+            var plainBuf = new byte[4096];
+            var statusLen = await RecvSealedAsync(ws, crypto, plainBuf, c).ConfigureAwait(false);
+            if (statusLen <= 0)
+            {
+                var why = ws.CloseStatusDescription;
+                return why is "auth" || ws.CloseStatus == WebSocketCloseStatus.PolicyViolation
+                    ? ProbeResult.Fail("server rejected session (check token)")
+                    : ProbeResult.Fail($"server closed during handshake ({why ?? "no reason"})");
+            }
+
+            if (!Protocol.TryDecodeStatus(plainBuf.AsSpan(0, statusLen), out var status, out var msg))
+                return ProbeResult.Fail("unexpected status frame");
+            if (status != Protocol.StatusOk)
+                return ProbeResult.Fail($"server rejected tunnel: status={status} {msg}");
+
+            try
+            {
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "probe", CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch { /* ignore */ }
+
+            return ProbeResult.Success();
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return ProbeResult.Fail("handshake timeout");
+        }
+        catch (Exception ex)
+        {
+            return ProbeResult.Fail($"handshake failed: {Root(ex).Message}");
+        }
+        finally
+        {
+            crypto?.Dispose();
+        }
+    }
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        Listen();
+        var listener = _listener!;
 
         try
         {
@@ -308,7 +401,7 @@ internal sealed class TunnelClient
         catch { /* swallow */ }
     }
 
-    private static (string host, int port) ParseLocal(string input)
+    internal static (string host, int port) ParseLocal(string input)
     {
         input = input.Trim();
         if (int.TryParse(input, out var portOnly))
@@ -329,4 +422,17 @@ internal sealed class TunnelClient
         var ep = (IPEndPoint)l.LocalEndpoint;
         return $"{ep.Address}:{ep.Port}";
     }
+
+    private static Exception Root(Exception ex)
+    {
+        while (ex.InnerException is not null)
+            ex = ex.InnerException;
+        return ex;
+    }
+}
+
+internal readonly record struct ProbeResult(bool Ok, string? Error)
+{
+    public static ProbeResult Success() => new(true, null);
+    public static ProbeResult Fail(string error) => new(false, error);
 }

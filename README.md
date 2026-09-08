@@ -392,11 +392,19 @@ dotnet publish src/Veil.Client/Veil.Client.csproj -c Release -r linux-x64 --self
 同一份 `veil` 二进制也可叫 `veil_c`（复制或符号链接）。配好多节点后：
 
 ```bash
-veil_c            # 启动 default 节点
-veil_c office     # 启动名为 office 的节点
+veil_c up         # 一个进程里同时启动所有 enabled 节点（前台）
+veil_c up -d      # 同上，后台运行
+veil_c down       # 停掉后台的 up
+veil_c status     # 每个节点的状态（--json 给脚本用）
 veil_c list       # 列出节点
 veil_c init       # 写出示例配置
+
+veil_c            # 只启动 default 节点（前台）
+veil_c office     # 只启动名为 office 的节点
+veil_c up home office   # 只启动这几个（忽略 enabled）
 ```
+
+`up` 起来后会对每个节点做一次握手探测（连服务器 → E2E 握手 → Open），Token 错、服务器不通、远端不可达都会立刻打在日志和 `status` 里，而不是等到第一次 `ssh` 才发现。一个节点端口被占或 Token 文件缺失只影响它自己。`--no-probe` 可跳过探测。
 
 配置查找顺序：`--config` / `-c` → 环境变量 `VEIL_CONFIG` → 当前目录 `veil.json` → `~/.config/veil/config.json`（Windows：`%APPDATA%\veil\config.json`）。
 
@@ -416,7 +424,8 @@ veil_c init       # 写出示例配置
     "office": {
       "server": "wss://office.example.com/api/v1/stream",
       "tokenFile": "~/.config/veil/office.token",
-      "local": 2223
+      "local": 2223,
+      "enabled": false
     }
   }
 }
@@ -424,8 +433,9 @@ veil_c init       # 写出示例配置
 
 - `default`：`veil_c` 不带名字时用的节点
 - `defaults`：所有节点的缺省值，节点字段覆盖它
-- `token` 支持 `${ENV}` / `$ENV`；也可用 `tokenFile` 指向只含密钥的文件
-- `local` 可以是数字端口或 `host:port`
+- `enabled`：默认 `true`；`false` 的节点 `veil_c up` 会跳过，但仍可按名字单独启动
+- `token` 支持 `${ENV}` / `$ENV`；也可用 `tokenFile` 指向只含密钥的文件（启动时才读取）
+- `local` 可以是数字端口或 `host:port`；多节点同时 `up` 时端口不能重复
 - 命令行参数覆盖配置（例如 `veil_c -l 3333`）
 - 完整示例：`samples/veil.client.config.example.json`
 
@@ -433,27 +443,44 @@ veil_c init       # 写出示例配置
 
 ### 后台服务
 
-前台跑：`veil_c`。要常驻、关终端也不掉，用服务或守护进程。
+要常驻、关终端也不掉，用服务或守护进程。推荐把 `up` 装成服务，一条服务管所有节点。
 
 ```bash
 # Linux：systemd 用户服务（推荐）
-veil_c service install            # 默认节点 → veil.service
-veil_c service install office     # 指定节点 → veil@office.service
-veil_c service status
-veil_c service logs
-veil_c service stop
-veil_c service uninstall
+veil_c service install up         # 所有 enabled 节点 → veil-up.service
+veil_c service status up
+veil_c service logs up
+veil_c service stop up
+veil_c service uninstall up
+
+veil_c service install            # 只跑默认节点 → veil.service
+veil_c service install office     # 只跑指定节点 → veil@office.service
 
 # 不经过 systemd：直接脱离终端
-veil_c -d
-veil_c office -d
-veil_c service stop
+veil_c up -d
+veil_c status
+veil_c down
 ```
 
 - 单元文件写在 `~/.config/systemd/user/`，`Restart=always`
 - `veil service install --linger` 会 `loginctl enable-linger`，没登录也会拉起
-- 守护进程日志 / PID：`~/.local/state/veil/`（Windows：`%LOCALAPPDATA%\veil\`）
-- Windows 的 `service install` 会建一个登录时启动的计划任务
+- 守护进程日志 / PID / 状态：`~/.local/state/veil/`（Windows：`%LOCALAPPDATA%\veil\`）；日志超过 5 MB 时轮转一份 `.1`
+- Windows 的 `service install up` 会建一个登录时启动的计划任务 `Veil-up`
+- 后台进程的工作目录是家目录，配置路径会在启动时固定为绝对路径
+
+`veil_c status` 输出示例：
+
+```text
+Config: /home/me/.config/veil/config.json
+Up:     pid=4321 since 2026-09-07 09:00:12
+
+  * home    listening  127.0.0.1:2222 → 127.0.0.1:22  probe ok
+    office  listening  127.0.0.1:2223 → 127.0.0.1:22  probe failed: server rejected session (check token)
+    lab     failed     2224           → 127.0.0.1:22  local port in use (2224)
+    old     stopped    2225           → 127.0.0.1:22 (disabled)
+```
+
+`status <name>` 的退出码：0 运行中，3 未运行，2 节点不存在。
 
 ### 用法
 
@@ -475,6 +502,9 @@ veil client \
 | `--remote, -r` | 服务器本机目标（须在白名单内） |
 | `--no-reconnect` | 握手失败不重试 |
 | `--insecure, -k` | 跳过 TLS 证书校验（仅开发） |
+| `--daemon, -d` | 脱离终端后台运行（`start` / `up`） |
+| `--no-probe` | `up` 时跳过启动探测 |
+| `--json` | `status` 输出 JSON |
 | `-v` / `-q` | 详细 / 安静日志 |
 
 ### SSH 示例（嵌入 Demo）

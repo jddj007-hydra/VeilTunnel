@@ -35,6 +35,21 @@ internal static class App
             if (EqualsCmd(verb, "service") || EqualsCmd(verb, "svc"))
                 return ServiceManager.Run(cli);
 
+            if (EqualsCmd(verb, "up"))
+            {
+                var cfg = LoadConfig(cli, required: true)!;
+                return await UpRunner.RunAsync(cli, cfg).ConfigureAwait(false);
+            }
+
+            if (EqualsCmd(verb, "down"))
+                return ServiceManager.Down(cli);
+
+            if (EqualsCmd(verb, "status"))
+            {
+                var cfg = LoadConfig(cli, required: true)!;
+                return StatusCommand.Run(cli, cfg);
+            }
+
             if (EqualsCmd(verb, "start"))
             {
                 if (cli.Node is null && cli.Positionals.Count > 1)
@@ -98,13 +113,19 @@ internal static class App
         var localW = Math.Max(5, cfg.Nodes.Values.Max(n => (n.Local ?? "-").Length));
         var remoteW = Math.Max(6, cfg.Nodes.Values.Max(n => (n.Remote ?? "127.0.0.1:22").Length));
 
-        foreach (var node in cfg.Nodes.Values.OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase))
+        foreach (var node in cfg.Ordered)
         {
             var star = IsDefault(cfg, node.Name) ? '*' : ' ';
+            var note = node.Enabled ? "" : "  (disabled)";
+            var tokenSrc = ConfigStore.DescribeTokenSource(node);
+            if (tokenSrc is "none" or "file (missing)")
+                note += $"  [token: {tokenSrc}]";
             Console.WriteLine(
-                $"  {star} {node.Name.PadRight(nameW)}  {(node.Local ?? "-").PadRight(localW)} → {(node.Remote ?? "127.0.0.1:22").PadRight(remoteW)}  {node.Server ?? "-"}");
+                $"  {star} {node.Name.PadRight(nameW)}  {(node.Local ?? "-").PadRight(localW)} → {(node.Remote ?? "127.0.0.1:22").PadRight(remoteW)}  {node.Server ?? "-"}{note}");
         }
 
+        Console.WriteLine();
+        Console.WriteLine("start all enabled nodes: veil_c up      status: veil_c status");
         return 0;
     }
 
@@ -195,13 +216,19 @@ internal static class App
 Veil — lightweight WebSocket TCP tunnel client
 
 Config mode (recommended):
-  veil_c                      start the default node (foreground)
-  veil_c office               start node "office"
-  veil_c -d                   run default node as a background daemon
-  veil_c service install      install systemd user service (Windows: logon task)
-  veil_c service status
+  veil_c up                   start every enabled node in one process (foreground)
+  veil_c up -d                same, detached (log/pid under the state dir)
+  veil_c up home office       only these nodes (ignores "enabled")
+  veil_c down                 stop the detached "up" process
+  veil_c status [name]        per-node state (--json for scripts)
   veil_c list                 list nodes
   veil_c init                 write example config
+  veil_c service install up   start "veil up" at login (systemd user unit / Windows task)
+
+Single node:
+  veil_c                      start the default node (foreground)
+  veil_c office               start node "office"
+  veil_c office -d            detach a single node
   veil start [name]           same as veil_c [name]
   veil_c -l 3333              default node, override local port
 
@@ -227,9 +254,13 @@ Options:
   --daemon, -d              Detach and run in the background
   --pid-file PATH           PID file for --daemon
   --log-file PATH           Log file for --daemon
+  --no-probe                up: skip the startup handshake probe per node
+  --json                    status: machine-readable output
   --linger                  enable-linger when installing the user service
   --force, -f               Overwrite existing file (init)
   --help, -h                Show this help
+
+Config nodes may set "enabled": false to be skipped by "up" (still startable by name).
 
 Auth model:
   Token is mixed into the E2E session key derivation only.
@@ -238,7 +269,7 @@ Auth model:
 Example (SSH via tunnel):
   veil_c init
   # edit ~/.config/veil/config.json
-  veil_c
+  veil_c up -d
   ssh -p 2222 user@127.0.0.1
 """);
     }
