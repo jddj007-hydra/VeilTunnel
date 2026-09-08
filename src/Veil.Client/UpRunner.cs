@@ -108,7 +108,7 @@ internal static class UpRunner
         //    must never gate accepting: one slow / unreachable node would otherwise leave
         //    every healthy node's ssh stuck in the kernel backlog until its probe times out.
         var relays = running
-            .Select(r => RunOne(r.Node, r.Client, r.State, log))
+            .Select(r => RunOne(r.Node, r.Client, r.State, status, log))
             .ToList();
 
         // 3) Probe each bound node once so a bad token / unreachable server is visible now,
@@ -123,19 +123,26 @@ internal static class UpRunner
             probes = Task.WhenAll(running.Select(async r =>
             {
                 var result = await r.Client.ProbeAsync(AppShutdown.Token).ConfigureAwait(false);
+                // The accept loop may mark this row Failed at the same time; mutate under the
+                // store lock and never let a good probe erase a "listener stopped" reason.
+                UpStatusStore.Update(status, () =>
+                {
+                    if (result.Ok)
+                    {
+                        r.State.Probe = UpNodeStatus.ProbeOk;
+                        if (r.State.State == UpNodeStatus.Listening)
+                            r.State.Error = null;
+                    }
+                    else
+                    {
+                        r.State.Probe = UpNodeStatus.ProbeFailed;
+                        r.State.Error ??= result.Error;
+                    }
+                });
                 if (result.Ok)
-                {
-                    r.State.Probe = UpNodeStatus.ProbeOk;
-                    r.State.Error = null;
                     log.Info($"{r.Node.Name}: probe ok ({r.State.Local} → {r.State.Remote})");
-                }
                 else
-                {
-                    r.State.Probe = UpNodeStatus.ProbeFailed;
-                    r.State.Error = result.Error;
                     log.Warn($"{r.Node.Name}: probe failed: {result.Error} (listener stays up, will retry per connection)");
-                }
-                UpStatusStore.Save(status);
             }));
         }
 
@@ -177,13 +184,15 @@ internal static class UpRunner
         if (!string.IsNullOrWhiteSpace(cli.Token)) bad.Add("--token");
         if (!string.IsNullOrWhiteSpace(cli.Local)) bad.Add("--local");
         if (!string.IsNullOrWhiteSpace(cli.Remote)) bad.Add("--remote");
+        if (!string.IsNullOrWhiteSpace(cli.Node)) bad.Add("--node");
         if (bad.Count > 0)
             throw new ArgumentException(
                 $"{string.Join(", ", bad)}: single-node only, not accepted by `up`. " +
-                "Use `veil start <name> ...` or set the value per node in the config.");
+                "Name the nodes instead (`veil up home office`), use `veil start <name> ...`, " +
+                "or set the value per node in the config.");
     }
 
-    private static async Task RunOne(NodeConfig node, TunnelClient client, UpNodeStatus st, Log log)
+    private static async Task RunOne(NodeConfig node, TunnelClient client, UpNodeStatus st, UpStatus status, Log log)
     {
         try
         {
@@ -194,10 +203,12 @@ internal static class UpRunner
         }
         catch (Exception ex)
         {
-            st.State = UpNodeStatus.Failed;
-            st.Error = ex.Message;
+            UpStatusStore.Update(status, () =>
+            {
+                st.State = UpNodeStatus.Failed;
+                st.Error = ex.Message;
+            });
             log.Error($"{node.Name}: listener stopped: {ex.Message}");
-            UpStatusStore.Save(UpStatusStore.Current!);
         }
     }
 
@@ -251,23 +262,36 @@ internal static class UpStatusStore
 
     private static readonly object Gate = new();
 
-    public static UpStatus? Current { get; private set; }
-
     public static string Path()
         => System.IO.Path.Combine(ServiceManager.StateDir(), "veil-up.status.json");
 
     public static void Save(UpStatus status)
     {
         lock (Gate)
+            SaveLocked(status);
+    }
+
+    /// <summary>
+    /// Apply <paramref name="mutate"/> and persist in one critical section, so a concurrent
+    /// serialize never sees a half-updated node row.
+    /// </summary>
+    public static void Update(UpStatus status, Action mutate)
+    {
+        lock (Gate)
         {
-            Current = status;
-            status.UpdatedAt = DateTimeOffset.Now;
-            var path = Path();
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(status, Opts));
-            File.Move(tmp, path, overwrite: true);
+            mutate();
+            SaveLocked(status);
         }
+    }
+
+    private static void SaveLocked(UpStatus status)
+    {
+        status.UpdatedAt = DateTimeOffset.Now;
+        var path = Path();
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(status, Opts));
+        File.Move(tmp, path, overwrite: true);
     }
 
     /// <summary>Load the status written by a live <c>veil up</c>; null when none is running.</summary>

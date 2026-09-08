@@ -58,13 +58,27 @@ Windows creates a logon scheduled task. --daemon works on both.
     /// <summary>
     /// Detach <c>veil up [names]</c> as a background process (one process, all nodes).
     /// <paramref name="names"/> are the node names given on the <c>up</c> command line
-    /// (empty ⇒ every enabled node). Never derived from <c>service …</c> positionals.
+    /// (empty ⇒ every enabled node).
     /// </summary>
     public static int SpawnUpDaemon(CliState cli, IReadOnlyList<string>? names = null)
     {
+        names ??= [];
         if (UnitManaged(UpRunner.Key))
+        {
+            // The unit's ExecStart is fixed at install time (`veil up`, all enabled nodes). Handing
+            // off would silently start a different node set / drop the flags the user just typed.
+            var extra = new List<string>();
+            if (names.Count > 0) extra.Add("node names (" + string.Join(" ", names) + ")");
+            var flags = UpTunnelFlags(cli);
+            if (flags.Count > 0) extra.Add(string.Join(" ", flags));
+            if (extra.Count > 0)
+                throw new ArgumentException(
+                    $"veil-up.service is managed by systemd and always runs `veil up` (all enabled nodes); " +
+                    $"{string.Join(" and ", extra)} would be ignored. " +
+                    "Run `veil up ...` in the foreground, edit the config, or `veil service uninstall up` first.");
             return Systemctl("start", UnitName(UpRunner.Key));
-        return SpawnDaemon(cli, UpRunner.Key, BuildUpArgs(cli, names ?? []), "up", "veil down");
+        }
+        return SpawnDaemon(cli, UpRunner.Key, BuildUpArgs(cli, names), "up", "veil down");
     }
 
     public static int Down(CliState cli)
@@ -203,7 +217,7 @@ Windows creates a logon scheduled task. --daemon works on both.
         return Spawn(cli, node);
     }
 
-    /// <summary>Plain daemon spawn. For <c>up</c> the node list is "all enabled" — never the service argv.</summary>
+    /// <summary>Plain daemon spawn. <c>service … up</c> has no node list, so <c>up</c> runs all enabled nodes.</summary>
     private static int Spawn(CliState cli, string? node)
         => IsUp(node) ? SpawnUpDaemon(cli, []) : SpawnDaemon(WithNode(cli, node));
 
@@ -593,8 +607,7 @@ Windows creates a logon scheduled task. --daemon works on both.
             a.Add("--remote");
             a.Add(cli.Remote);
         }
-        if (cli.Reconnect == false)
-            a.Add("--no-reconnect");
+        AddReconnectArg(a, cli);
         if (cli.Insecure == true)
             a.Add("--insecure");
         if (cli.LogLevel == LogLevel.Debug)
@@ -602,6 +615,24 @@ Windows creates a logon scheduled task. --daemon works on both.
         if (cli.LogLevel == LogLevel.Warn)
             a.Add("-q");
         return a;
+    }
+
+    /// <summary>
+    /// Both values must reach the child: an explicit <c>--reconnect true</c> overrides a
+    /// per-node <c>"reconnect": false</c> in the config, exactly as it does in the foreground.
+    /// </summary>
+    private static void AddReconnectArg(List<string> a, CliState cli)
+    {
+        switch (cli.Reconnect)
+        {
+            case false:
+                a.Add("--no-reconnect");
+                break;
+            case true:
+                a.Add("--reconnect");
+                a.Add("true");
+                break;
+        }
     }
 
     /// <summary>
@@ -627,12 +658,23 @@ Windows creates a logon scheduled task. --daemon works on both.
         var a = new List<string> { "up" };
         a.AddRange(names);
         AddConfigArg(a, cli);
+        a.AddRange(UpTunnelFlags(cli));
+        if (cli.LogLevel == LogLevel.Debug)
+            a.Add("-v");
+        if (cli.LogLevel == LogLevel.Warn)
+            a.Add("-q");
+        return a;
+    }
+
+    /// <summary>The <c>up</c> flags that change tunnel behaviour (not config path / verbosity).</summary>
+    internal static List<string> UpTunnelFlags(CliState cli)
+    {
+        var a = new List<string>();
         if (cli.NoProbe)
             a.Add("--no-probe");
         if (cli.Insecure == true)
             a.Add("--insecure");
-        if (cli.Reconnect == false)
-            a.Add("--no-reconnect");
+        AddReconnectArg(a, cli);
         if (cli.ReconnectDelay is { } rd)
         {
             a.Add("--reconnect-delay");
@@ -648,10 +690,6 @@ Windows creates a logon scheduled task. --daemon works on both.
             a.Add("--buffer");
             a.Add(buf.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
-        if (cli.LogLevel == LogLevel.Debug)
-            a.Add("-v");
-        if (cli.LogLevel == LogLevel.Warn)
-            a.Add("-q");
         return a;
     }
 
@@ -749,8 +787,8 @@ Windows creates a logon scheduled task. --daemon works on both.
                 || name.Equals("veil_c", StringComparison.OrdinalIgnoreCase))
                 return true;
 
-            // `dotnet run` / `dotnet veil.dll` during development. A bare "dotnet" name is not
-            // enough — the SDK, another app or a build server reusing the pid would count as us.
+            // `dotnet veil.dll` during development. A bare "dotnet" name is not enough — the SDK,
+            // another app or a build server reusing the pid would count as us.
             return name.Equals("dotnet", StringComparison.OrdinalIgnoreCase) && IsVeilDotnetCommandLine(pid);
         }
         catch
@@ -759,27 +797,50 @@ Windows creates a logon scheduled task. --daemon works on both.
         }
     }
 
+    /// <summary>
+    /// True when the process' argv names our assembly as the entrypoint. A substring match on
+    /// the project path is not enough: <c>dotnet build …/Veil.Client/Veil.Client.csproj</c> would
+    /// pass, and that is exactly the kind of process that reuses a pid after a <c>kill -9</c>.
+    /// </summary>
     private static bool IsVeilDotnetCommandLine(int pid)
     {
-        if (OperatingSystem.IsLinux())
+        var argv = ReadCommandLine(pid);
+        if (argv is null)
+            return false; // unknown ⇒ not us; a stale pid file must never fake "running"
+
+        foreach (var arg in argv.Skip(1))
         {
-            try
+            var file = Path.GetFileName(arg.Trim('"'));
+            if (file.Equals("veil.dll", StringComparison.OrdinalIgnoreCase)
+                || file.Equals("Veil.Client.dll", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static string[]? ReadCommandLine(int pid)
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux())
+                return File.ReadAllText($"/proc/{pid}/cmdline")
+                    .Split('\0', StringSplitOptions.RemoveEmptyEntries);
+
+            if (OperatingSystem.IsMacOS())
             {
-                var raw = File.ReadAllText($"/proc/{pid}/cmdline").Replace('\0', ' ');
-                return raw.Contains("Veil.Client", StringComparison.OrdinalIgnoreCase)
-                       || raw.Contains("veil.dll", StringComparison.OrdinalIgnoreCase);
-            }
-            catch
-            {
-                return false;
+                var r = RunTool("ps", "-o", "args=", "-p", pid.ToString());
+                return r.ExitCode == 0
+                    ? r.Text.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    : null;
             }
         }
+        catch
+        {
+            // fall through
+        }
 
-        // No cheap cross-process cmdline on other platforms. Accept only when we ourselves are
-        // running under dotnet (the same dev flow), so published `veil.exe` never trusts it.
-        var self = Environment.ProcessPath;
-        return !string.IsNullOrEmpty(self) &&
-               Path.GetFileNameWithoutExtension(self).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
+        // Windows: no cheap cross-process argv; published veil.exe is matched by name above.
+        return null;
     }
 
     private static string Quote(string path)
@@ -810,9 +871,9 @@ Windows creates a logon scheduled task. --daemon works on both.
 
 /// <summary>
 /// Append-only log sink that rotates <c>path</c> → <c>path.1</c> once it passes
-/// <c>maxBytes</c>, checked on every write so a long-lived daemon rotates while running,
-/// not only at the next start. <see cref="Console.SetOut"/> wraps it in a synchronized
-/// writer; the lock here also covers the reopen.
+/// <c>maxBytes</c>. The size is checked on every write because the daemon is long-lived.
+/// <see cref="Console.SetOut"/> wraps it in a synchronized writer; the lock here also
+/// covers the reopen.
 /// </summary>
 internal sealed class RotatingLogWriter : TextWriter
 {
@@ -907,6 +968,7 @@ internal sealed class RotatingLogWriter : TextWriter
         {
             lock (_gate)
             {
+                try { _fs.Flush(); } catch { /* ignore */ }
                 try { _fs.Dispose(); } catch { /* ignore */ }
             }
         }
