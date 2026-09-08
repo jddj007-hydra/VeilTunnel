@@ -798,24 +798,38 @@ Windows creates a logon scheduled task. --daemon works on both.
     }
 
     /// <summary>
-    /// True when the process' argv names our assembly as the entrypoint. A substring match on
-    /// the project path is not enough: <c>dotnet build …/Veil.Client/Veil.Client.csproj</c> would
-    /// pass, and that is exactly the kind of process that reuses a pid after a <c>kill -9</c>.
+    /// True when the process' argv names our assembly as the entrypoint. Only the entry position
+    /// counts — <c>dotnet [exec] [host options] &lt;app.dll&gt; [app args]</c> — so a tool that merely
+    /// takes <c>veil.dll</c> as input (<c>dotnet exec ilverify.dll …/veil.dll</c>) or a build that
+    /// mentions the project path does not pass. Those are exactly the kinds of processes that reuse
+    /// a pid after a <c>kill -9</c>.
     /// </summary>
     private static bool IsVeilDotnetCommandLine(int pid)
     {
         var argv = ReadCommandLine(pid);
-        if (argv is null)
+        if (argv is null || argv.Length < 2)
             return false; // unknown ⇒ not us; a stale pid file must never fake "running"
 
-        foreach (var arg in argv.Skip(1))
+        var i = 1;
+        if (argv[i].Equals("exec", StringComparison.OrdinalIgnoreCase))
+            i++;
+
+        // Skip muxer/host options. Those listed take a value; anything else starting with "--"
+        // (e.g. --roll-forward-on-no-candidate-fx is also valued but obsolete) is treated as a flag.
+        while (i < argv.Length && argv[i].StartsWith("--", StringComparison.Ordinal))
         {
-            var file = Path.GetFileName(arg.Trim('"'));
-            if (file.Equals("veil.dll", StringComparison.OrdinalIgnoreCase)
-                || file.Equals("Veil.Client.dll", StringComparison.OrdinalIgnoreCase))
-                return true;
+            i += argv[i].ToLowerInvariant() switch
+            {
+                "--runtimeconfig" or "--depsfile" or "--additionalprobingpath"
+                    or "--fx-version" or "--roll-forward" or "--additional-deps" => 2,
+                _ => 1,
+            };
         }
-        return false;
+        if (i >= argv.Length)
+            return false;
+
+        var entry = Path.GetFileName(argv[i].Trim('"'));
+        return entry.Equals("veil.dll", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string[]? ReadCommandLine(int pid)
