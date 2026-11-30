@@ -1,0 +1,28 @@
+[Unit]
+Description=Veil.Relay — Mode D public reverse tunnel relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=veil
+Group=veil
+WorkingDirectory=/opt/veil/relay
+ExecStart=/opt/veil/relay/veil-relay
+Restart=always
+RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=30
+SyslogIdentifier=veil-relay
+
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://127.0.0.1:18090
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+
+# Edit /opt/veil/relay/appsettings.json (chmod 600, owned by veil:veil) to add/revoke
+# sites and users — changes hot-reload automatically without restarting this service.

@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <None Include="PACKAGE.md" Pack="true" PackagePath="\" />
+    <InternalsVisibleTo Include="Veil.Tests" />
   </ItemGroup>
 
 </Project>

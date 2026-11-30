@@ -50,6 +50,16 @@ internal static class App
                 return StatusCommand.Run(cli, cfg);
             }
 
+            if (EqualsCmd(verb, "rdp"))
+            {
+                if (cli.Node is null && cli.Positionals.Count > 1)
+                    cli.Node = cli.Positionals[1];
+                var cfg = cli.Server is null || cli.Node is not null || !string.IsNullOrWhiteSpace(cli.ConfigPath)
+                    ? LoadConfig(cli, required: cli.Server is null)
+                    : null;
+                return await RdpCommand.RunAsync(cli, cfg).ConfigureAwait(false);
+            }
+
             if (EqualsCmd(verb, "start"))
             {
                 if (cli.Node is null && cli.Positionals.Count > 1)
@@ -111,7 +121,7 @@ internal static class App
 
         var nameW = Math.Max(4, cfg.Nodes.Keys.Max(n => n.Length));
         var localW = Math.Max(5, cfg.Nodes.Values.Max(n => (n.Local ?? "-").Length));
-        var remoteW = Math.Max(6, cfg.Nodes.Values.Max(n => (n.Remote ?? "127.0.0.1:22").Length));
+        var remoteW = Math.Max(6, cfg.Nodes.Values.Max(n => FormatTarget(n).Length));
 
         foreach (var node in cfg.Ordered)
         {
@@ -121,12 +131,18 @@ internal static class App
             if (tokenSrc is "none" or "file (missing)")
                 note += $"  [token: {tokenSrc}]";
             Console.WriteLine(
-                $"  {star} {node.Name.PadRight(nameW)}  {(node.Local ?? "-").PadRight(localW)} → {(node.Remote ?? "127.0.0.1:22").PadRight(remoteW)}  {node.Server ?? "-"}{note}");
+                $"  {star} {node.Name.PadRight(nameW)}  {(node.Local ?? "-").PadRight(localW)} → {FormatTarget(node).PadRight(remoteW)}  {node.Server ?? "-"}{note}");
         }
 
         Console.WriteLine();
-        Console.WriteLine("start all enabled nodes: veil_c up      status: veil_c status");
+        Console.WriteLine("start all enabled nodes: veil_c up      status: veil_c status      RDP: veil_c rdp [name]");
         return 0;
+    }
+
+    private static string FormatTarget(NodeConfig node)
+    {
+        var remote = node.Remote ?? "127.0.0.1:22";
+        return string.IsNullOrWhiteSpace(node.Site) ? remote : $"[{node.Site}] {remote}";
     }
 
     private static async Task<int> StartAsync(CliState cli, bool requireConfig)
@@ -227,24 +243,31 @@ Config mode (recommended):
   veil_c init                 write example config
   veil_c service install up   start "veil up" at login (systemd user unit / Windows task)
 
-Single node:
+Single node / RDP:
   veil_c                      start the default node (foreground)
   veil_c office               start node "office"
   veil_c office -d            detach a single node
   veil start [name]           same as veil_c [name]
+  veil rdp [name]             open tunnel, probe, and launch mstsc (Windows)
   veil_c -l 3333              default node, override local port
 
 Flag mode (no config):
+  # Direct (modes A/B/C):
   veil client --server wss://example.com/api/v1/stream --token SECRET --local 2222 --remote 127.0.0.1:22
-  veil --server ws://127.0.0.1:5080/api/v1/stream --token SECRET --local 2222
+  # Reverse Relay (mode D — customer behind NAT):
+  veil client --server wss://relay.example.com/api/v1/stream --site site-01 --user customer-01 --token SECRET --local 13389 --remote 127.0.0.1:3389
 
 Options:
   --config, -c PATH         Config file (else VEIL_CONFIG, ./veil.json, ~/.config/veil/config.json)
   --node, -n NAME           Node name from config
   --server, -s URL          WebSocket endpoint (ws:// or wss://)
-  --token, -t VALUE         Shared secret (E2E KDF only — never on HTTP)
+  --site ID                 Relay target site ID (enables Mode D Reverse Relay)
+  --user, -u NAME           Relay user principal name (Mode D, optional)
+  --token, -t VALUE         Shared secret (never on HTTP — E2E KDF or Relay HMAC proof)
+  --e2e-token VALUE         Optional extra Zero-Trust E2E secret with Veil.Agent (Mode D)
   --local, -l HOST:PORT     Local listen address (port-only => 127.0.0.1)
   --remote, -r HOST:PORT    Target on the server host                     [default: 127.0.0.1:22]
+  --keep-open               rdp: keep tunnel open after mstsc exits
   --reconnect BOOL          Retry WS connect if handshake fails           [default: true]
   --no-reconnect            Disable reconnect
   --reconnect-delay SEC     Delay between reconnect attempts              [default: 3]

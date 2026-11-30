@@ -9,8 +9,17 @@
     <Nullable>enable</Nullable>
     <RootNamespace>Veil.Client</RootNamespace>
     <AssemblyName>veil</AssemblyName>
-    <Description>Veil WebSocket TCP tunnel client</Description>
-    <Version>1.2.0</Version>
+    <Description>Veil WebSocket TCP tunnel client (Direct modes A/B/C and Reverse Relay mode D)</Description>
+    <Version>1.3.0</Version>
+    <DefineConstants>$(DefineConstants);VEIL_CLIENT_CORE</DefineConstants>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Veil.Server\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Veil.Tests" />
+  </ItemGroup>
 
 </Project>

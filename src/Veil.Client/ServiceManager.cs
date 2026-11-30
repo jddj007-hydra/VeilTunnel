@@ -592,10 +592,25 @@ Windows creates a logon scheduled task. --daemon works on both.
             a.Add("--server");
             a.Add(cli.Server);
         }
+        if (!string.IsNullOrWhiteSpace(cli.Site))
+        {
+            a.Add("--site");
+            a.Add(cli.Site);
+        }
+        if (!string.IsNullOrWhiteSpace(cli.User))
+        {
+            a.Add("--user");
+            a.Add(cli.User);
+        }
         if (!string.IsNullOrWhiteSpace(cli.Token))
         {
             a.Add("--token");
             a.Add(cli.Token);
+        }
+        if (!string.IsNullOrWhiteSpace(cli.E2eToken))
+        {
+            a.Add("--e2e-token");
+            a.Add(cli.E2eToken);
         }
         if (!string.IsNullOrWhiteSpace(cli.Local))
         {

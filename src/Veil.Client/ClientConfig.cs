@@ -72,11 +72,23 @@ internal sealed class NodeConfig
     public bool Enabled { get; init; } = true;
     public string? Server { get; init; }
 
+    /// <summary>Target site ID on Veil.Relay (Mode D). Empty = Direct mode.</summary>
+    public string? Site { get; init; }
+
+    /// <summary>Optional principal name for Veil.Relay (Mode D).</summary>
+    public string? User { get; init; }
+
     /// <summary>Inline token (env-expanded). Not resolved from <see cref="TokenFile"/> until start.</summary>
     public string? Token { get; init; }
 
     /// <summary>Path to a file holding the token; read lazily by <see cref="ConfigStore.ResolveToken"/>.</summary>
     public string? TokenFile { get; init; }
+
+    /// <summary>Optional Zero-Trust E2E token shared directly with Veil.Agent (Mode D).</summary>
+    public string? E2eToken { get; init; }
+
+    /// <summary>Optional file holding the E2E token; read lazily.</summary>
+    public string? E2eTokenFile { get; init; }
 
     public string? Local { get; init; }
     public string? Remote { get; init; }
@@ -269,12 +281,15 @@ internal static class ConfigStore
         }
         """;
 
-    public static ClientOptions ToOptions(NodeConfig? node, CliState cli)
+    public static ClientOptions ToOptions(NodeConfig? node, CliState cli, string defaultRemote = "127.0.0.1:22")
     {
         var server = FirstNonEmpty(cli.Server, node?.Server);
+        var site = FirstNonEmpty(cli.Site, node?.Site);
+        var user = FirstNonEmpty(cli.User, node?.User);
         var token = FirstNonEmpty(cli.Token, ResolveToken(node));
+        var e2eToken = FirstNonEmpty(cli.E2eToken, ResolveE2eToken(node)) ?? string.Empty;
         var local = FirstNonEmpty(cli.Local, node?.Local);
-        var remote = FirstNonEmpty(cli.Remote, node?.Remote, "127.0.0.1:22")!;
+        var remote = FirstNonEmpty(cli.Remote, node?.Remote, defaultRemote)!;
 
         var reconnect = cli.Reconnect ?? node?.Reconnect ?? true;
         var reconnectSec = cli.ReconnectDelay ?? node?.ReconnectDelay ?? 3;
@@ -303,7 +318,10 @@ internal static class ConfigStore
         return new ClientOptions
         {
             Server = uri,
+            Site = site,
+            User = user,
             Token = token,
+            E2eToken = e2eToken,
             Local = local,
             Remote = remote,
             Reconnect = reconnect,
@@ -335,6 +353,21 @@ internal static class ConfigStore
         return File.ReadAllText(tf).Trim();
     }
 
+    public static string? ResolveE2eToken(NodeConfig? node)
+    {
+        if (node is null)
+            return null;
+        if (!string.IsNullOrWhiteSpace(node.E2eToken))
+            return node.E2eToken;
+        if (string.IsNullOrWhiteSpace(node.E2eTokenFile))
+            return null;
+
+        var tf = ExpandHome(ExpandEnv(node.E2eTokenFile) ?? node.E2eTokenFile);
+        if (!File.Exists(tf))
+            throw new ArgumentException($"e2eTokenFile not found for node '{node.Name}': {tf}");
+        return File.ReadAllText(tf).Trim();
+    }
+
     /// <summary>Where the token comes from, for display. Never returns the secret.</summary>
     public static string DescribeTokenSource(NodeConfig node)
     {
@@ -353,21 +386,30 @@ internal static class ConfigStore
     {
         var token = ExpandEnv(ReadString(obj, "token"));
         var tokenFile = ReadString(obj, "tokenFile") ?? ReadString(obj, "token_file");
+        var e2eToken = ExpandEnv(ReadString(obj, "e2eToken") ?? ReadString(obj, "e2e_token"));
+        var e2eTokenFile = ReadString(obj, "e2eTokenFile") ?? ReadString(obj, "e2e_token_file");
 
         var server = ExpandEnv(ReadString(obj, "server"));
+        var site = ExpandEnv(ReadString(obj, "site"));
+        var user = ExpandEnv(ReadString(obj, "user"));
         var local = ReadLocal(obj) ?? fallback?.Local;
         var remote = ExpandEnv(ReadString(obj, "remote")) ?? fallback?.Remote;
 
         // A node's own token/tokenFile pair wins as a unit; otherwise inherit both from defaults.
         var ownToken = !string.IsNullOrWhiteSpace(token) || !string.IsNullOrWhiteSpace(tokenFile);
+        var ownE2eToken = !string.IsNullOrWhiteSpace(e2eToken) || !string.IsNullOrWhiteSpace(e2eTokenFile);
 
         return new NodeConfig
         {
             Name = name,
             Enabled = ReadBool(obj, "enabled") ?? fallback?.Enabled ?? true,
             Server = server ?? fallback?.Server,
+            Site = site ?? fallback?.Site,
+            User = user ?? fallback?.User,
             Token = ownToken ? token : fallback?.Token,
             TokenFile = ownToken ? tokenFile : fallback?.TokenFile,
+            E2eToken = ownE2eToken ? e2eToken : fallback?.E2eToken,
+            E2eTokenFile = ownE2eToken ? e2eTokenFile : fallback?.E2eTokenFile,
             Local = local,
             Remote = remote,
             Reconnect = ReadBool(obj, "reconnect") ?? fallback?.Reconnect,

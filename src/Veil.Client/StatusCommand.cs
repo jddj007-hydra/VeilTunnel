@@ -77,6 +77,7 @@ internal static class StatusCommand
             Default = IsDefault(cfg, node.Name),
             Local = node.Local,
             Remote = node.Remote ?? "127.0.0.1:22",
+            Site = node.Site,
             Server = node.Server,
             Token = ConfigStore.DescribeTokenSource(node)
         };
@@ -174,8 +175,9 @@ internal static class StatusCommand
                 _ => r.Token == "none" ? "no token" : r.Token == "file (missing)" ? "token file missing" : ""
             };
 
+            var targetDisplay = string.IsNullOrWhiteSpace(r.Site) ? r.Remote : $"[{r.Site}] {r.Remote}";
             Console.WriteLine(
-                $"  {mark} {r.Name.PadRight(nameW)}  {r.State.PadRight(stateW)}  {(r.Local ?? "-").PadRight(localW)} → {r.Remote}{flags}  {extra}".TrimEnd());
+                $"  {mark} {r.Name.PadRight(nameW)}  {r.State.PadRight(stateW)}  {(r.Local ?? "-").PadRight(localW)} → {targetDisplay}{flags}  {extra}".TrimEnd());
         }
     }
 
@@ -218,6 +220,7 @@ internal static class StatusCommand
         public int? Pid { get; set; }
         public string? Local { get; set; }
         public string? Remote { get; set; }
+        public string? Site { get; set; }
         public string? Server { get; set; }
         public string Token { get; set; } = "none";
         public string? Probe { get; set; }

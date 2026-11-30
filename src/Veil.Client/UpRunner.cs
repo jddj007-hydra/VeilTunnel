@@ -59,6 +59,7 @@ internal static class UpRunner
                 State = UpNodeStatus.Pending,
                 Local = node.Local,
                 Remote = node.Remote ?? "127.0.0.1:22",
+                Site = node.Site,
                 Server = node.Server,
                 Enabled = node.Enabled
             };
@@ -181,7 +182,10 @@ internal static class UpRunner
     {
         var bad = new List<string>();
         if (!string.IsNullOrWhiteSpace(cli.Server)) bad.Add("--server");
+        if (!string.IsNullOrWhiteSpace(cli.Site)) bad.Add("--site");
+        if (!string.IsNullOrWhiteSpace(cli.User)) bad.Add("--user");
         if (!string.IsNullOrWhiteSpace(cli.Token)) bad.Add("--token");
+        if (!string.IsNullOrWhiteSpace(cli.E2eToken)) bad.Add("--e2e-token");
         if (!string.IsNullOrWhiteSpace(cli.Local)) bad.Add("--local");
         if (!string.IsNullOrWhiteSpace(cli.Remote)) bad.Add("--remote");
         if (!string.IsNullOrWhiteSpace(cli.Node)) bad.Add("--node");
@@ -246,6 +250,7 @@ internal sealed class UpNodeStatus
     public bool Enabled { get; set; } = true;
     public string? Local { get; set; }
     public string? Remote { get; set; }
+    public string? Site { get; set; }
     public string? Server { get; set; }
     public string Probe { get; set; } = ProbeSkipped;
     public string? Error { get; set; }

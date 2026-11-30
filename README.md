@@ -2,9 +2,10 @@
 
 轻量级 .NET WebSocket ↔ TCP 隧道。
 
-- **Server（NuGet：`Veil.Server`）**：可嵌入 ASP.NET Core 的 Middleware / Endpoint  
-- **Client**：独立控制台 `veil`，本地端口经 WebSocket 转到服务器本机 TCP（典型 `127.0.0.1:22`）  
-- **三种产品形态 A / B / C**：按运维需要选，不必一上来上最重的
+- **Server（NuGet：`Veil.Server`）**：可嵌入 ASP.NET Core 的 Middleware / Endpoint（正向隧道 + 反向中继）  
+- **Relay / Agent（形态 D 反向中继）**：公网 `veil-relay` + 客户内网无公网 IP 独立服务 `veil-agent`，支持多站点多用户分权、热重载即时吊销、端到端加密  
+- **Client**：独立控制台 `veil`，支持直连与反向中继、多节点 `up` 与一键 `veil rdp` 启动 Windows `mstsc`  
+- **四种产品形态 A / B / C / D**：按目标主机有无公网 IP 与运维需要选
 
 设计参考 [Chisel](https://github.com/jpillora/chisel) 与 [WSTunnel](https://github.com/erebe/wstunnel)，协议与路径刻意保持普通 API 外观。
 
@@ -12,24 +13,26 @@
 
 ---
 
-## 三种产品形态（A / B / C）
+## 四种产品形态（A / B / C / D）
 
-三种都是一等公民，按场景选，不强制 C。
+四种都是一等公民，按场景选，不强制最重的形态。
 
-| 形态 | 是什么 | 样例 / 交付物 | 重启 WebAPI | 重启 nginx | 复杂度 |
-|------|--------|---------------|-------------|------------|--------|
-| **A. 嵌入 Embed** | Veil 进业务 WebAPI 同进程 | `Veil.Server` NuGet + `Veil.Demo` | **断隧道** | 视拓扑 | 最低 |
-| **B. 侧车 Sidecar** | 独立小进程只跑 Veil，**另端口**；网站仍走原 nginx | `Veil.Sidecar` | 不断 | 隧道不经 nginx 则不断 | 中 |
-| **C. Edge 在前** | Edge 做对外入口：隧道 + 反代到 nginx/API | `Veil.Edge` + `Veil.Backend` | 不断 | **不断**（WS 不经 nginx） | 最高 |
+| 形态 | 是什么 | 目标机需公网 IP | 样例 / 交付物 | 重启业务服务端 | 复杂度 |
+|------|--------|-----------------|---------------|----------------|--------|
+| **A. 嵌入 Embed** | Veil 进业务 WebAPI 同进程 | 需要 | `Veil.Server` NuGet + `Veil.Demo` | **断隧道** | 最低 |
+| **B. 侧车 Sidecar** | 独立小进程只跑 Veil，**另端口**；网站仍走原 nginx | 需要 | `Veil.Sidecar` | 不断 | 中 |
+| **C. Edge 在前** | Edge 做对外入口：隧道 + 反代到 nginx/API | 需要 | `Veil.Edge` + `Veil.Backend` | 不断 | 高 |
+| **D. 反向中继 Relay** | 客户内网 `Veil.Agent` 主动出站连公网 `Veil.Relay` | **不需要**（能出站 443 即可） | `Veil.Relay` + `Veil.Agent` + `veil rdp` | **不断**（独立系统服务） | 中高 |
 
 **怎么选：**
 
 - 只是试玩 / 能接受掉线再连 → **A**  
-- 要发版不断 SSH，又不想动整站入口 → **B**（运维口独立端口，防火墙收紧）  
-- 要单一域名入口、证书/站点都经边缘 → **C**
+- 目标机有公网 IP、发版不断 SSH、不想动整站入口 → **B**（运维口独立端口，防火墙收紧）  
+- 目标机有公网 IP、要单一域名入口 → **C**  
+- **目标机在客户内网/NAT 后无公网 IP**、要远程桌面 `3389` / `22` 且分权赋能客户与运维 → **D**（完整指南见 [`docs/reverse-relay.md`](docs/reverse-relay.md)）
 
 **原则：** 隧道进程的生命周期，必须长于你要用它去重启的那个进程。  
-A 的生命线 = WebAPI；B/C 的生命线 = 侧车 / Edge（少动）。
+A 的生命线 = WebAPI；B/C 的生命线 = 侧车 / Edge；D 的生命线 = 客户机独立 `VeilAgent` 系统服务。
 
 ```
 A:  Client ──WS──► WebAPI(+Veil) ──TCP──► sshd
@@ -37,6 +40,7 @@ B:  Client ──WS──► Veil.Sidecar:port ──TCP──► sshd
     Browser ─────► nginx ──► WebAPI          （互不干扰）
 C:  Client ──WS──► Edge ──TCP──► sshd
     Browser ─────► Edge ──► nginx ──► WebAPI
+D:  Client/mstsc ──WSS──► Veil.Relay(:443) ◄──WSS出站── Veil.Agent(独立服务) ──TCP──► 127.0.0.1:3389 / 22
 ```
 
 ---
@@ -48,17 +52,26 @@ VeilTunnel/
 ├── Veil.sln
 ├── README.md
 ├── LICENSE
-├── scripts/pack.sh           # 打包 Veil.Server.nupkg
+├── docs/
+│   ├── reverse-relay.md               # 形态 D：反向中继完整架构、分权与部署指南
+│   └── multi-node-cli.md
+├── scripts/
+│   ├── pack.sh                        # 打包 Veil.Server.nupkg
+│   ├── publish-reverse-relay.sh       # 一键发布 Relay / Agent / Client 交付包
+│   └── launch-rdp.cmd                 # Windows 客户双击一键启动隧道 + mstsc
 ├── src/
-│   ├── Veil.Server/          # NuGet 库（A/B/C 共用）
-│   └── Veil.Client/          # 控制台 veil
+│   ├── Veil.Server/                   # NuGet 库（A/B/C 正向 + D 反向中继中间件）
+│   ├── Veil.Relay/                    # D：公网中转服务端（支持热重载分权与 /admin/sites）
+│   ├── Veil.Agent/                    # D：客户内网独立反向代理（Windows 服务 / systemd）
+│   └── Veil.Client/                   # 控制台 veil（支持 A/B/C/D、veil up、veil rdp）
+├── tests/
+│   └── Veil.Tests/                    # 单元 + 端到端集成测试（正向与反向中继全覆盖）
 └── samples/
-    ├── Veil.Demo/            # A：嵌入 quickstart
-    ├── Veil.Sidecar/         # B：独立隧道宿主（无反代）
-    │   └── deploy/
-    ├── Veil.Edge/            # C：长寿入口 + 反代
-    │   └── deploy/
-    └── Veil.Backend/         # C：可重启业务样例
+    ├── Veil.Demo/                     # A：嵌入 quickstart
+    ├── Veil.Sidecar/                  # B：独立隧道宿主（无反代）
+    ├── Veil.Edge/                     # C：长寿入口 + 反代
+    ├── Veil.Backend/                  # C：可重启业务样例
+    └── veil.relay.client.config.example.json
 ```
 
 ---

@@ -1,0 +1,334 @@
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using Microsoft.Extensions.Logging;
+using Veil.Core;
+
+namespace Veil.Agent;
+
+/// <summary>
+/// Handles a single Relay-dispatched data session:
+///   1) Outbound WS to Relay → Relay transport handshake → 0x23 AgentAttach → StatusOk("paired")
+///   2) E2E ServerHandshake with Client (directly through spliced Relay WS)
+///   3) Sealed 0x01 Open → verify target == dial.Target AND locally allowed → TCP connect → StatusOk
+///   4) Bidirectional E2E AES-GCM TCP ↔ WebSocket relay
+/// </summary>
+internal sealed class AgentDataSession
+{
+    private readonly RelayProtocol.RelayDialCommand _dial;
+    private readonly AgentOptions _options;
+    private readonly Uri _relayUri;
+    private readonly ILogger _logger;
+
+    public AgentDataSession(
+        RelayProtocol.RelayDialCommand dial,
+        AgentOptions options,
+        Uri relayUri,
+        ILogger logger)
+    {
+        _dial = dial;
+        _options = options;
+        _relayUri = relayUri;
+        _logger = logger;
+    }
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        var sid = _dial.Sid;
+        byte[] attachKey;
+        try
+        {
+            attachKey = Convert.FromBase64String(_dial.Key);
+        }
+        catch (FormatException)
+        {
+            _logger.LogWarning("[{Sid}] invalid attach key from relay", sid);
+            return;
+        }
+
+        using var ws = CreateWebSocket(_options);
+        try
+        {
+            // 1) Connect outbound data WS to Relay
+            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                connectCts.CancelAfter(_options.ConnectTimeout);
+                await ws.ConnectAsync(_relayUri, connectCts.Token).ConfigureAwait(false);
+            }
+
+            // 2) Relay transport handshake + AgentAttach
+            using (var attachCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                attachCts.CancelAfter(_options.ConnectTimeout);
+                var relayCrypto = await VeilCrypto.ClientHandshakeAsync(
+                    (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                    (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                    token: string.Empty,
+                    hkdfInfo: VeilCrypto.RelayHkdfInfo,
+                    attachCts.Token).ConfigureAwait(false);
+
+                using var relayChannel = new SealedWsChannel(ws, relayCrypto, maxPlaintextBytes: 16 * 1024);
+                var proof = RelayProtocol.ComputeAttachProof(attachKey, sid, relayChannel.TranscriptHash);
+                var attachFrame = RelayProtocol.EncodeJsonFrame(
+                    RelayProtocol.MsgAgentAttach,
+                    new RelayProtocol.AgentAttachRequest { Sid = sid, Proof = proof });
+
+                await relayChannel.SendSealedAsync(attachFrame, attachCts.Token).ConfigureAwait(false);
+
+                var statusBuf = new byte[4096];
+                var statusLen = await relayChannel.ReceiveSealedAsync(statusBuf, attachCts.Token).ConfigureAwait(false);
+                if (statusLen <= 0)
+                {
+                    _logger.LogWarning("[{Sid}] relay closed during attach", sid);
+                    return;
+                }
+
+                if (!RelayProtocol.TryDecodeStatus(statusBuf.AsSpan(0, statusLen), out var status, out var msg) ||
+                    status != RelayProtocol.StatusOk)
+                {
+                    _logger.LogWarning("[{Sid}] relay attach failed: status={Status} {Msg}", sid, status, msg);
+                    return;
+                }
+            }
+
+            // 3) Relay splice is live — run E2E handshake directly with Client.
+            using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (_options.IdleTimeout > TimeSpan.Zero)
+                sessionCts.CancelAfter(_options.IdleTimeout);
+
+            VeilCrypto e2eCrypto;
+            using (var hsCts = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token))
+            {
+                hsCts.CancelAfter(_options.ConnectTimeout);
+                e2eCrypto = await VeilCrypto.ServerHandshakeAsync(
+                    (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                    (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                    token: _options.E2eToken ?? string.Empty,
+                    hkdfInfo: VeilCrypto.DirectHkdfInfo,
+                    hsCts.Token).ConfigureAwait(false);
+            }
+
+            using (e2eCrypto)
+            {
+                var recvCap = Math.Max(_options.BufferSize, 64 * 1024);
+                var sealedBuf = new byte[recvCap + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
+                var plainBuf = new byte[recvCap];
+
+                // 4) Encrypted Open frame from Client
+                int openLen;
+                using (var openCts = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token))
+                {
+                    openCts.CancelAfter(_options.ConnectTimeout);
+                    openLen = await ReceiveSealedAsync(ws, e2eCrypto, sealedBuf, plainBuf, openCts.Token)
+                        .ConfigureAwait(false);
+                }
+
+                if (openLen <= 0)
+                    return;
+
+                if (!RelayProtocol.TryDecodeOpen(plainBuf.AsSpan(0, openLen), out var open, out var decodeErr) || open is null)
+                {
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusBadRequest, decodeErr ?? "bad open", ct)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                var requested = open.T.Trim();
+                if (!TargetMatcher.TryParseEndpoint(requested, out var host, out var port))
+                {
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusBadRequest, "invalid target", ct)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                // Security guard: E2E target must match the Relay-authorized dial target AND local allowlist.
+                if (!TargetMatcher.NormalizedEquals(requested, _dial.Target) ||
+                    !TargetMatcher.IsAllowed(host, port, _options.AllowedTargets ?? AgentOptions.DefaultAllowedTargets, allowWildcardStar: false))
+                {
+                    _logger.LogWarning(
+                        "[{Sid}] rejected target {Requested} (dial={Dial}, user={User})",
+                        sid, requested, _dial.Target, _dial.User);
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusForbidden, "target not allowed by agent", ct)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                // 5) Dial local / LAN TCP target
+                using var tcp = new TcpClient();
+                try
+                {
+                    using var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token);
+                    tcpCts.CancelAfter(_options.ConnectTimeout);
+                    await tcp.ConnectAsync(host, port, tcpCts.Token).ConfigureAwait(false);
+                    tcp.NoDelay = true;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "[{Sid}] local TCP connect failed to {Host}:{Port}", sid, host, port);
+                    await SendSealedStatusAsync(
+                        ws,
+                        e2eCrypto,
+                        RelayProtocol.StatusConnectFailed,
+                        $"agent connect failed ({host}:{port})",
+                        ct).ConfigureAwait(false);
+                    return;
+                }
+
+                await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, "ok", sessionCts.Token)
+                    .ConfigureAwait(false);
+
+                _logger.LogInformation(
+                    "[{Sid}] tunnel open user={User} → {Host}:{Port} (e2e)",
+                    sid, _dial.User, host, port);
+
+                // 6) Bidirectional encrypted relay
+                await using var netStream = tcp.GetStream();
+                var wsToTcp = RelayWsToTcpAsync(ws, netStream, e2eCrypto, sealedBuf, plainBuf, sessionCts);
+                var tcpToWs = RelayTcpToWsAsync(netStream, ws, e2eCrypto, sessionCts);
+
+                await Task.WhenAny(wsToTcp, tcpToWs).ConfigureAwait(false);
+                sessionCts.Cancel();
+                await Task.WhenAll(IgnoreAsync(wsToTcp), IgnoreAsync(tcpToWs)).ConfigureAwait(false);
+
+                _logger.LogInformation("[{Sid}] tunnel closed user={User} → {Host}:{Port}",
+                    sid, _dial.User, host, port);
+            }
+        }
+        catch (OperationCanceledException) { /* shutdown or idle */ }
+        catch (CryptographicException ex)
+        {
+            _logger.LogWarning(ex, "[{Sid}] E2E crypto error (check e2eToken)", sid);
+        }
+        catch (Exception ex) when (ex is WebSocketException or IOException or InvalidOperationException)
+        {
+            _logger.LogDebug(ex, "[{Sid}] data session ended", sid);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(attachKey);
+            await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async Task RelayWsToTcpAsync(
+        ClientWebSocket ws,
+        NetworkStream tcp,
+        VeilCrypto crypto,
+        byte[] sealedBuf,
+        byte[] plainBuf,
+        CancellationTokenSource sessionCts)
+    {
+        var ct = sessionCts.Token;
+        try
+        {
+            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            {
+                var plainLen = await ReceiveSealedAsync(ws, crypto, sealedBuf, plainBuf, ct).ConfigureAwait(false);
+                TouchIdle(sessionCts);
+                if (plainLen < 0)
+                    break;
+                if (plainLen == 0)
+                    continue;
+
+                await tcp.WriteAsync(plainBuf.AsMemory(0, plainLen), ct).ConfigureAwait(false);
+                await tcp.FlushAsync(ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or WebSocketException or ObjectDisposedException or CryptographicException)
+        {
+            _logger.LogDebug(ex, "[{Sid}] ws→tcp stopped", _dial.Sid);
+        }
+    }
+
+    private async Task RelayTcpToWsAsync(
+        NetworkStream tcp,
+        ClientWebSocket ws,
+        VeilCrypto crypto,
+        CancellationTokenSource sessionCts)
+    {
+        var ct = sessionCts.Token;
+        var bufSize = Math.Clamp(_options.BufferSize, 4096, 64 * 1024);
+        var buffer = new byte[bufSize];
+        try
+        {
+            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            {
+                var read = await tcp.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+
+                TouchIdle(sessionCts);
+                var sealedFrame = crypto.Seal(buffer.AsSpan(0, read));
+                await ws.SendAsync(sealedFrame, WebSocketMessageType.Binary, endOfMessage: true, ct)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or WebSocketException or ObjectDisposedException or CryptographicException)
+        {
+            _logger.LogDebug(ex, "[{Sid}] tcp→ws stopped", _dial.Sid);
+        }
+    }
+
+    private void TouchIdle(CancellationTokenSource cts)
+    {
+        if (_options.IdleTimeout <= TimeSpan.Zero)
+            return;
+        try { cts.CancelAfter(_options.IdleTimeout); }
+        catch (ObjectDisposedException) { }
+    }
+
+    internal static ClientWebSocket CreateWebSocket(AgentOptions options)
+    {
+        var ws = new ClientWebSocket();
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
+        ws.Options.SetRequestHeader("User-Agent", "Mozilla/5.0");
+        if (options.Insecure)
+            ws.Options.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
+        return ws;
+    }
+
+    private static async Task<int> ReceiveSealedAsync(
+        WebSocket ws,
+        VeilCrypto crypto,
+        byte[] sealedBuf,
+        byte[] plainDst,
+        CancellationToken ct)
+    {
+        var result = await WsFrameIo.ReceiveFullMessageAsync(ws, sealedBuf, ct).ConfigureAwait(false);
+        if (result.MessageType == WebSocketMessageType.Close)
+            return -1;
+        if (result.MessageType != WebSocketMessageType.Binary || result.Count == 0)
+            return 0;
+
+        return crypto.Open(sealedBuf.AsSpan(0, result.Count), plainDst);
+    }
+
+    private static async Task SendSealedStatusAsync(
+        WebSocket ws,
+        VeilCrypto crypto,
+        byte status,
+        string msg,
+        CancellationToken ct)
+    {
+        if (ws.State != WebSocketState.Open)
+            return;
+        try
+        {
+            using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            sendCts.CancelAfter(TimeSpan.FromSeconds(5));
+            var frame = crypto.Seal(RelayProtocol.EncodeStatus(status, msg));
+            await ws.SendAsync(frame, WebSocketMessageType.Binary, endOfMessage: true, sendCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch { /* ignore */ }
+    }
+
+    private static async Task IgnoreAsync(Task t)
+    {
+        try { await t.ConfigureAwait(false); }
+        catch { /* expected */ }
+    }
+}

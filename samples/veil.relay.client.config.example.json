@@ -1,0 +1,22 @@
+{
+  "default": "site-rdp",
+  "defaults": {
+    "server": "wss://relay.example.com/api/v1/stream",
+    "user": "customer-01",
+    "token": "replace-with-your-user-token",
+    "reconnect": true
+  },
+  "nodes": {
+    "site-rdp": {
+      "site": "site-01",
+      "local": 13389,
+      "remote": "127.0.0.1:3389"
+    },
+    "site-ssh": {
+      "site": "site-01",
+      "local": 2222,
+      "remote": "127.0.0.1:22",
+      "enabled": false
+    }
+  }
+}

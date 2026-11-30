@@ -8,12 +8,16 @@ internal sealed class CliState
     public bool Linger { get; set; }
     public bool Json { get; set; }
     public bool NoProbe { get; set; }
+    public bool KeepOpen { get; set; }
     public string? PidFile { get; set; }
     public string? LogFile { get; set; }
     public string? ConfigPath { get; set; }
     public string? Node { get; set; }
     public string? Server { get; set; }
+    public string? Site { get; set; }
+    public string? User { get; set; }
     public string? Token { get; set; }
+    public string? E2eToken { get; set; }
     public string? Local { get; set; }
     public string? Remote { get; set; }
     public bool? Reconnect { get; set; }
@@ -59,6 +63,9 @@ internal sealed class CliState
                 case "--no-probe":
                     s.NoProbe = true;
                     break;
+                case "--keep-open":
+                    s.KeepOpen = true;
+                    break;
                 case "--pid-file":
                     s.PidFile = Next();
                     break;
@@ -77,9 +84,19 @@ internal sealed class CliState
                 case "-s":
                     s.Server = Next();
                     break;
+                case "--site":
+                    s.Site = Next();
+                    break;
+                case "--user":
+                case "-u":
+                    s.User = Next();
+                    break;
                 case "--token":
                 case "-t":
                     s.Token = Next();
+                    break;
+                case "--e2e-token":
+                    s.E2eToken = Next();
                     break;
                 case "--local":
                 case "-l":

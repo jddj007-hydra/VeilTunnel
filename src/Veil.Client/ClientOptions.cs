@@ -5,12 +5,26 @@ internal sealed class ClientOptions
     public required Uri Server { get; init; }
 
     /// <summary>
-    /// Shared secret mixed into E2E session KDF only — never sent on HTTP.
+    /// Shared secret.
+    /// - Direct mode (Site is empty): mixed into E2E session KDF only — never sent on HTTP.
+    /// - Relay mode (Site is set): user token proving identity to Veil.Relay via transcript-bound HMAC
+    ///   inside an ephemeral ECDH channel — never sent on HTTP or in plaintext.
     /// </summary>
     public string Token { get; init; } = string.Empty;
 
+    /// <summary>Target site ID on Veil.Relay (Mode D). Empty = Direct mode (A/B/C).</summary>
+    public string? Site { get; init; }
+
+    /// <summary>Optional principal name for Veil.Relay (Mode D).</summary>
+    public string? User { get; init; }
+
+    /// <summary>Optional extra Zero-Trust E2E secret shared directly with Veil.Agent (Mode D).</summary>
+    public string E2eToken { get; init; } = string.Empty;
+
+    public bool IsRelayMode => !string.IsNullOrWhiteSpace(Site);
+
     public required string Local { get; init; }          // host:port or :port / port
-    public required string Remote { get; init; }         // host:port on server
+    public required string Remote { get; init; }         // host:port on target server
     public bool Reconnect { get; init; } = true;
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(3);
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);

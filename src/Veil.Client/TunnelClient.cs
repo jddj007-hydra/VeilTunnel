@@ -2,12 +2,14 @@ using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
+using Veil.Client.Core;
 
 namespace Veil.Client;
 
 /// <summary>
 /// Listens on a local TCP port and, for each accepted connection, opens a
-/// WebSocket to the server and relays bytes bidirectionally.
+/// WebSocket to either a direct Veil.Server (modes A/B/C) or a Veil.Relay
+/// paired with a remote Veil.Agent (mode D) and relays bytes bidirectionally.
 /// All application payloads after the crypto handshake are AES-GCM sealed.
 /// </summary>
 internal sealed class TunnelClient
@@ -15,12 +17,15 @@ internal sealed class TunnelClient
     private readonly ClientOptions _opt;
     private readonly Log _log;
     private TcpListener? _listener;
+    private int _activeConnections;
 
     public TunnelClient(ClientOptions opt, Log log)
     {
         _opt = opt;
         _log = log;
     }
+
+    public int ActiveConnections => Volatile.Read(ref _activeConnections);
 
     /// <summary>
     /// Bind the local listener. Separated from <see cref="RunAsync"/> so a caller running
@@ -43,14 +48,16 @@ internal sealed class TunnelClient
         listener.Start();
         _listener = listener;
         var node = string.IsNullOrEmpty(_opt.Node) ? "" : $" node={_opt.Node}";
-        _log.Info($"listening on {DescribeListener(listener)} → {_opt.Remote} via {_opt.Server} (e2e crypto{node})");
+        var targetDesc = _opt.IsRelayMode ? $"[{_opt.Site}] {_opt.Remote}" : _opt.Remote;
+        var modeDesc = _opt.IsRelayMode ? "relay+e2e" : "e2e crypto";
+        _log.Info($"listening on {DescribeListener(listener)} → {targetDesc} via {_opt.Server} ({modeDesc}{node})");
         return (IPEndPoint)listener.LocalEndpoint;
     }
 
     /// <summary>
-    /// One full control round-trip without relaying data: WS connect → E2E handshake →
-    /// sealed Open → status. Verifies reachability, TLS, token and that the server can
-    /// reach <c>remote</c>. The server-side TCP connection is closed right away.
+    /// One full control round-trip without relaying data: WS connect → (Relay auth + pair) →
+    /// E2E handshake → sealed Open → status. Verifies reachability, TLS, token, agent online
+    /// state (in Relay mode), and that the target host can reach <c>remote</c>.
     /// </summary>
     public async Task<ProbeResult> ProbeAsync(CancellationToken ct)
     {
@@ -70,42 +77,26 @@ internal sealed class TunnelClient
             return ProbeResult.Fail($"websocket connect failed: {Root(ex).Message}");
         }
 
-        SessionCrypto? crypto = null;
+        VeilCrypto? crypto = null;
         try
         {
             using var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            opCts.CancelAfter(_opt.ConnectTimeout);
-            var c = opCts.Token;
+            // Relay mode has two sequential handshakes + agent dial round-trip; give a small extra margin.
+            var budget = _opt.IsRelayMode
+                ? TimeSpan.FromSeconds(Math.Max(_opt.ConnectTimeout.TotalSeconds * 2, 20))
+                : _opt.ConnectTimeout;
+            opCts.CancelAfter(budget);
 
-            crypto = await SessionCrypto.ClientHandshakeAsync(
-                (buf, k) => ReceiveIntoAsync(ws, buf, k),
-                (mem, k) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, k).AsTask(),
-                _opt.Token,
-                c).ConfigureAwait(false);
+            var est = await EstablishTunnelAsync(ws, opCts.Token).ConfigureAwait(false);
+            if (!est.Ok)
+                return ProbeResult.Fail(est.Error!);
 
-            var sealedOpen = crypto.Seal(Protocol.EncodeOpen(_opt.Remote));
-            await ws.SendAsync(sealedOpen, WebSocketMessageType.Binary, true, c).ConfigureAwait(false);
+            crypto = est.Crypto;
 
-            var plainBuf = new byte[4096];
-            var statusLen = await RecvSealedAsync(ws, crypto, plainBuf, c).ConfigureAwait(false);
-            if (statusLen <= 0)
-            {
-                var why = ws.CloseStatusDescription;
-                return why is "auth" || ws.CloseStatus == WebSocketCloseStatus.PolicyViolation
-                    ? ProbeResult.Fail("server rejected session (check token)")
-                    : ProbeResult.Fail($"server closed during handshake ({why ?? "no reason"})");
-            }
-
-            if (!Protocol.TryDecodeStatus(plainBuf.AsSpan(0, statusLen), out var status, out var msg))
-                return ProbeResult.Fail("unexpected status frame");
-            if (status != Protocol.StatusOk)
-                return ProbeResult.Fail($"server rejected tunnel: status={status} {msg}");
-
-            // Best-effort polite close, bounded: a wedged peer must not hold the probe open.
             try
             {
                 using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                closeCts.CancelAfter(_opt.ConnectTimeout);
+                closeCts.CancelAfter(TimeSpan.FromSeconds(5));
                 await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "probe", closeCts.Token)
                     .ConfigureAwait(false);
             }
@@ -161,6 +152,7 @@ internal sealed class TunnelClient
 
     private async Task HandleLocalAsync(TcpClient local, string remoteEp, CancellationToken appCt)
     {
+        Interlocked.Increment(ref _activeConnections);
         using var localOwned = local;
         try
         {
@@ -169,7 +161,7 @@ internal sealed class TunnelClient
                 appCt.ThrowIfCancellationRequested();
 
                 using var ws = CreateWebSocket();
-                SessionCrypto? crypto = null;
+                VeilCrypto? crypto = null;
 
                 try
                 {
@@ -180,7 +172,7 @@ internal sealed class TunnelClient
                 }
                 catch (Exception ex)
                 {
-                    _log.Warn($"websocket connect failed: {ex.Message}");
+                    _log.Warn($"websocket connect failed: {Root(ex).Message}");
                     if (!_opt.Reconnect || appCt.IsCancellationRequested)
                         return;
 
@@ -192,39 +184,24 @@ internal sealed class TunnelClient
 
                 try
                 {
-                    // 1) E2E handshake
-                    crypto = await SessionCrypto.ClientHandshakeAsync(
-                        (buf, c) => ReceiveIntoAsync(ws, buf, c),
-                        (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
-                        _opt.Token,
-                        appCt).ConfigureAwait(false);
-
-                    // 2) Encrypted open
-                    var open = Protocol.EncodeOpen(_opt.Remote);
-                    var sealedOpen = crypto.Seal(open);
-                    await ws.SendAsync(sealedOpen, WebSocketMessageType.Binary, true, appCt).ConfigureAwait(false);
-
-                    var plainBuf = new byte[4096];
-                    var statusLen = await RecvSealedAsync(ws, crypto, plainBuf, appCt).ConfigureAwait(false);
-                    if (statusLen <= 0)
+                    var est = await EstablishTunnelAsync(ws, appCt).ConfigureAwait(false);
+                    if (!est.Ok)
                     {
-                        _log.Error("server closed during handshake");
-                        return;
+                        _log.Error(est.Error!);
+                        if (est.Permanent || !_opt.Reconnect || appCt.IsCancellationRequested || !IsTcpAlive(local))
+                            return;
+                        await DelayReconnect(appCt).ConfigureAwait(false);
+                        continue;
                     }
 
-                    if (!Protocol.TryDecodeStatus(plainBuf.AsSpan(0, statusLen), out var status, out var msg) ||
-                        status != Protocol.StatusOk)
-                    {
-                        _log.Error($"server rejected tunnel: status={status} {msg}");
-                        return;
-                    }
-
-                    _log.Info($"tunnel established for {remoteEp} (e2e)");
+                    crypto = est.Crypto!;
+                    var kind = _opt.IsRelayMode ? $"relay→{_opt.Site} (e2e)" : "e2e";
+                    _log.Info($"tunnel established for {remoteEp} ({kind})");
                 }
                 catch (Exception ex)
                 {
                     crypto?.Dispose();
-                    _log.Warn($"handshake failed: {ex.Message}");
+                    _log.Warn($"handshake failed: {Root(ex).Message}");
                     if (!_opt.Reconnect || appCt.IsCancellationRequested || !IsTcpAlive(local))
                         return;
                     await DelayReconnect(appCt).ConfigureAwait(false);
@@ -252,9 +229,129 @@ internal sealed class TunnelClient
         {
             _log.Debug($"session error: {ex.Message}");
         }
+        finally
+        {
+            Interlocked.Decrement(ref _activeConnections);
+        }
     }
 
-    private async Task RelayAsync(TcpClient local, ClientWebSocket ws, SessionCrypto crypto, CancellationToken ct)
+    private async Task<EstablishResult> EstablishTunnelAsync(ClientWebSocket ws, CancellationToken ct)
+    {
+        // Phase 1 & 2 (Mode D only): authenticate to Relay and pair with the site's Agent.
+        if (_opt.IsRelayMode)
+        {
+            var relayCrypto = await VeilCrypto.ClientHandshakeAsync(
+                (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                token: string.Empty,
+                hkdfInfo: VeilCrypto.RelayHkdfInfo,
+                ct).ConfigureAwait(false);
+
+            using (var relayChannel = new SealedWsChannel(ws, relayCrypto, maxPlaintextBytes: 16 * 1024))
+            {
+                var user = _opt.User?.Trim() ?? string.Empty;
+                var site = _opt.Site!.Trim();
+                var target = _opt.Remote.Trim();
+                var proof = RelayProtocol.ComputeClientProof(
+                    _opt.Token,
+                    user,
+                    site,
+                    target,
+                    relayChannel.TranscriptHash);
+
+                var req = new RelayProtocol.ClientConnectRequest
+                {
+                    User = user,
+                    Site = site,
+                    Target = target,
+                    Proof = proof
+                };
+
+                await relayChannel.SendSealedAsync(
+                    RelayProtocol.EncodeJsonFrame(RelayProtocol.MsgClientConnect, req),
+                    ct).ConfigureAwait(false);
+
+                var relayStatusBuf = new byte[4096];
+                var n = await relayChannel.ReceiveSealedAsync(relayStatusBuf, ct).ConfigureAwait(false);
+                if (n <= 0)
+                {
+                    var why = ws.CloseStatusDescription;
+                    return why is "auth" || ws.CloseStatus == WebSocketCloseStatus.PolicyViolation
+                        ? EstablishResult.Fail("relay rejected session (check user/token)", permanent: true)
+                        : EstablishResult.Fail($"relay closed during connect ({why ?? "no reason"})", permanent: false);
+                }
+
+                if (!RelayProtocol.TryDecodeStatus(relayStatusBuf.AsSpan(0, n), out var rStatus, out var rMsg))
+                    return EstablishResult.Fail("unexpected relay status frame", permanent: false);
+
+                if (rStatus != RelayProtocol.StatusOk)
+                {
+                    var perm = rStatus is RelayProtocol.StatusUnauthorized
+                        or RelayProtocol.StatusForbidden
+                        or RelayProtocol.StatusBadRequest
+                        or RelayProtocol.StatusOffline;
+                    var detail = string.IsNullOrWhiteSpace(rMsg) ? $"status={rStatus}" : rMsg;
+                    return EstablishResult.Fail(detail, permanent: perm);
+                }
+            }
+        }
+
+        // Phase 3 (Direct & Relay E2E): direct end-to-end handshake with Server or Agent.
+        var e2eToken = _opt.IsRelayMode ? _opt.E2eToken : _opt.Token;
+        VeilCrypto? crypto = null;
+        try
+        {
+            crypto = await VeilCrypto.ClientHandshakeAsync(
+                (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                token: e2eToken,
+                hkdfInfo: VeilCrypto.DirectHkdfInfo,
+                ct).ConfigureAwait(false);
+
+            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote));
+            await ws.SendAsync(sealedOpen, WebSocketMessageType.Binary, true, ct).ConfigureAwait(false);
+
+            var plainBuf = new byte[4096];
+            var statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
+            if (statusLen <= 0)
+            {
+                crypto.Dispose();
+                var why = ws.CloseStatusDescription;
+                var hint = _opt.IsRelayMode
+                    ? "agent closed during E2E handshake (check e2eToken)"
+                    : why is "auth" || ws.CloseStatus == WebSocketCloseStatus.PolicyViolation
+                        ? "server rejected session (check token)"
+                        : $"server closed during handshake ({why ?? "no reason"})";
+                return EstablishResult.Fail(hint, permanent: true);
+            }
+
+            if (!RelayProtocol.TryDecodeStatus(plainBuf.AsSpan(0, statusLen), out var status, out var msg))
+            {
+                crypto.Dispose();
+                return EstablishResult.Fail("unexpected status frame", permanent: false);
+            }
+
+            if (status != RelayProtocol.StatusOk)
+            {
+                crypto.Dispose();
+                var perm = status is RelayProtocol.StatusUnauthorized
+                    or RelayProtocol.StatusForbidden
+                    or RelayProtocol.StatusBadRequest;
+                var label = _opt.IsRelayMode ? "agent rejected tunnel" : "server rejected tunnel";
+                var detail = string.IsNullOrWhiteSpace(msg) ? $"{label}: status={status}" : msg;
+                return EstablishResult.Fail(detail, permanent: perm);
+            }
+
+            return EstablishResult.Success(crypto);
+        }
+        catch
+        {
+            crypto?.Dispose();
+            throw;
+        }
+    }
+
+    private async Task RelayAsync(TcpClient local, ClientWebSocket ws, VeilCrypto crypto, CancellationToken ct)
     {
         await using var tcp = local.GetStream();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -276,7 +373,7 @@ internal sealed class TunnelClient
         catch { /* ignore */ }
     }
 
-    private async Task PumpTcpToWsAsync(NetworkStream tcp, ClientWebSocket ws, SessionCrypto crypto, CancellationToken ct)
+    private async Task PumpTcpToWsAsync(NetworkStream tcp, ClientWebSocket ws, VeilCrypto crypto, CancellationToken ct)
     {
         var buffer = new byte[_opt.BufferSize];
         try
@@ -296,15 +393,16 @@ internal sealed class TunnelClient
         }
     }
 
-    private async Task PumpWsToTcpAsync(ClientWebSocket ws, NetworkStream tcp, SessionCrypto crypto, CancellationToken ct)
+    private async Task PumpWsToTcpAsync(ClientWebSocket ws, NetworkStream tcp, VeilCrypto crypto, CancellationToken ct)
     {
-        var sealedBuf = new byte[_opt.BufferSize + 64];
-        var plainBuf = new byte[_opt.BufferSize];
+        var recvCap = Math.Max(_opt.BufferSize, 64 * 1024);
+        var sealedBuf = new byte[recvCap + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
+        var plainBuf = new byte[recvCap];
         try
         {
             while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
             {
-                var result = await ReceiveFullAsync(ws, sealedBuf, ct).ConfigureAwait(false);
+                var result = await WsFrameIo.ReceiveFullMessageAsync(ws, sealedBuf, ct).ConfigureAwait(false);
                 if (result.MessageType == WebSocketMessageType.Close)
                     break;
                 if (result.MessageType != WebSocketMessageType.Binary || result.Count == 0)
@@ -327,10 +425,9 @@ internal sealed class TunnelClient
     private ClientWebSocket CreateWebSocket()
     {
         var ws = new ClientWebSocket();
-        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
 
-        // Token is never placed on the HTTP upgrade — only mixed into E2E KDF locally.
-        // Upgrade looks like a generic browser WebSocket (UA only).
+        // Token is never placed on the HTTP upgrade — upgrade looks like a generic browser WebSocket.
         ws.Options.SetRequestHeader("User-Agent", "Mozilla/5.0");
 
         if (_opt.Insecure)
@@ -347,49 +444,16 @@ internal sealed class TunnelClient
         await Task.Delay(_opt.ReconnectDelay, ct).ConfigureAwait(false);
     }
 
-    private static async Task<int> ReceiveIntoAsync(WebSocket ws, byte[] buffer, CancellationToken ct)
-    {
-        var result = await ReceiveFullAsync(ws, buffer, ct).ConfigureAwait(false);
-        if (result.MessageType == WebSocketMessageType.Close)
-            throw new WebSocketException("closed during handshake");
-        if (result.MessageType != WebSocketMessageType.Binary)
-            throw new InvalidOperationException("non-binary handshake frame");
-        return result.Count;
-    }
-
     private static async Task<int> RecvSealedAsync(
-        WebSocket ws, SessionCrypto crypto, byte[] plainDst, CancellationToken ct)
+        WebSocket ws, VeilCrypto crypto, byte[] plainDst, CancellationToken ct)
     {
-        var sealedBuf = new byte[plainDst.Length + 64];
-        var result = await ReceiveFullAsync(ws, sealedBuf, ct).ConfigureAwait(false);
+        var sealedBuf = new byte[plainDst.Length + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
+        var result = await WsFrameIo.ReceiveFullMessageAsync(ws, sealedBuf, ct).ConfigureAwait(false);
         if (result.MessageType == WebSocketMessageType.Close)
             return -1;
         if (result.MessageType != WebSocketMessageType.Binary || result.Count == 0)
             return 0;
         return crypto.Open(sealedBuf.AsSpan(0, result.Count), plainDst);
-    }
-
-    private static async Task<WebSocketReceiveResult> ReceiveFullAsync(
-        WebSocket ws, byte[] buffer, CancellationToken ct)
-    {
-        var offset = 0;
-        while (true)
-        {
-            if (offset >= buffer.Length)
-                throw new InvalidOperationException("WebSocket message exceeds buffer.");
-
-            var result = await ws.ReceiveAsync(
-                    new ArraySegment<byte>(buffer, offset, buffer.Length - offset), ct)
-                .ConfigureAwait(false);
-            offset += result.Count;
-
-            if (result.MessageType == WebSocketMessageType.Close)
-                return new WebSocketReceiveResult(offset, WebSocketMessageType.Close, true,
-                    result.CloseStatus, result.CloseStatusDescription);
-
-            if (result.EndOfMessage)
-                return new WebSocketReceiveResult(offset, result.MessageType, true);
-        }
     }
 
     private static bool IsTcpAlive(TcpClient c)
@@ -407,14 +471,14 @@ internal sealed class TunnelClient
     internal static (string host, int port) ParseLocal(string input)
     {
         input = input.Trim();
-        if (int.TryParse(input, out var portOnly))
+        if (int.TryParse(input, out var portOnly) && portOnly is >= 0 and <= 65535)
             return ("127.0.0.1", portOnly);
 
-        if (input.StartsWith(':') && int.TryParse(input[1..], out var p2))
+        if (input.StartsWith(':') && int.TryParse(input[1..], out var p2) && p2 is >= 0 and <= 65535)
             return ("127.0.0.1", p2);
 
         var idx = input.LastIndexOf(':');
-        if (idx <= 0 || !int.TryParse(input[(idx + 1)..], out var p) || p is <= 0 or > 65535)
+        if (idx <= 0 || !int.TryParse(input[(idx + 1)..], out var p) || p is < 0 or > 65535)
             throw new ArgumentException($"Invalid --local value: {input}");
 
         return (input[..idx], p);
@@ -431,6 +495,12 @@ internal sealed class TunnelClient
         while (ex.InnerException is not null)
             ex = ex.InnerException;
         return ex;
+    }
+
+    private readonly record struct EstablishResult(bool Ok, VeilCrypto? Crypto, string? Error, bool Permanent)
+    {
+        public static EstablishResult Success(VeilCrypto crypto) => new(true, crypto, null, false);
+        public static EstablishResult Fail(string error, bool permanent) => new(false, null, error, permanent);
     }
 }
 

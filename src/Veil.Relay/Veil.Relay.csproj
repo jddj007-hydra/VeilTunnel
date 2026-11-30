@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>veil-relay</AssemblyName>
+    <RootNamespace>Veil.Relay</RootNamespace>
+    <Description>Veil Mode D standalone public reverse relay server</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Veil.Server\Veil.Server.csproj" />
+  </ItemGroup>
+
+</Project>
