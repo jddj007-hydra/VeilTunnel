@@ -9,6 +9,8 @@ public sealed class AgentOptions
 {
     /// <summary>Optional local address for per-session QUIC listeners. Disabled by default.</summary>
     public string? QuicListenAddress { get; set; }
+    public bool QuicIpv6 { get; set; }
+    public string[] QuicListenAddresses { get; set; } = [];
     public string? QuicStun { get; set; }
 
     public MeshOptions? Mesh { get; set; }

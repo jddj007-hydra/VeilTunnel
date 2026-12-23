@@ -91,6 +91,9 @@ internal sealed class NodeConfig
     public string? E2eTokenFile { get; init; }
 
     public string? ConnectionMode { get; init; }
+    public bool QuicIpv6 { get; init; }
+    public int ProbeIntervalSeconds { get; init; }
+    public string[] QuicAddresses { get; init; } = [];
     public string? QuicAddress { get; init; }
     public string? QuicStun { get; init; }
     public string? Local { get; init; }
@@ -325,6 +328,9 @@ internal static class ConfigStore
             User = user,
             Token = token,
             Mode = RoutePlanner.Parse(node?.ConnectionMode),
+            QuicIpv6 = node?.QuicIpv6 ?? false,
+            QuicAddresses = node?.QuicAddresses ?? [],
+            ProbeIntervalSeconds = node?.ProbeIntervalSeconds ?? 0,
             QuicAddress = node?.QuicAddress,
             QuicStun = node?.QuicStun,
             E2eToken = e2eToken,
@@ -415,6 +421,10 @@ internal static class ConfigStore
             Token = ownToken ? token : fallback?.Token,
             TokenFile = ownToken ? tokenFile : fallback?.TokenFile,
             ConnectionMode = ReadString(obj, "connectionMode") ?? fallback?.ConnectionMode,
+            QuicIpv6 = ReadBool(obj, "quicIpv6") == true,
+            QuicAddresses = obj.TryGetProperty("quicAddresses", out var candidates)
+                ? candidates.Deserialize<string[]>() ?? [] : [],
+            ProbeIntervalSeconds = ReadInt(obj, "probeIntervalSeconds") ?? 0,
             QuicAddress = ReadString(obj, "quicAddress"),
             QuicStun = ReadString(obj, "quicStun"),
             E2eToken = ownE2eToken ? e2eToken : fallback?.E2eToken,

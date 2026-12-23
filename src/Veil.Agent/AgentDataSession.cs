@@ -157,9 +157,15 @@ internal sealed class AgentDataSession
 
                 // Negotiate only inside the authorized E2E session. Exactly one target dial follows.
                 await using var path = new QuicPath();
-                if (open.Quic == 1 && QuicPath.CanAttempt(_options.QuicListenAddress,
-                    _options.E2eToken, _relayUri, _options.Insecure))
-                    await path.OfferAsync(_options.QuicListenAddress!, ws, e2eCrypto, sessionCts.Token);
+                var address = open.Quic switch
+                {
+                    3 when _options.QuicIpv6 => DirectIpv6.Local(),
+                    1 when open.Candidate != null && _options.QuicListenAddresses.Contains(open.Candidate) => open.Candidate,
+                    1 => _options.QuicListenAddress,
+                    _ => null
+                };
+                if (QuicPath.CanAttempt(address, _options.E2eToken, _relayUri, _options.Insecure))
+                    await path.OfferAsync(address!, ws, e2eCrypto, sessionCts.Token);
                 else if (open.Quic == 2 && open.UdpEndpoint != null &&
                     IPEndPoint.TryParse(open.UdpEndpoint, out var peer) &&
                     StunBinding.Server(_options.QuicStun) is { } stun &&
@@ -169,6 +175,13 @@ internal sealed class AgentDataSession
                 {
                     await path.OfferAsync(IPAddress.Loopback.ToString(), ws, e2eCrypto, sessionCts.Token, peer);
                     if (path.Data == null) await path.DisposeAsync();
+                }
+
+                if (plainBuf[0] == RelayProtocol.MsgProbeDirect)
+                {
+                    await SendSealedStatusAsync(ws, e2eCrypto, path.Data == null
+                        ? RelayProtocol.StatusOffline : RelayProtocol.StatusOk, "probe", sessionCts.Token);
+                    return; // A connectivity check must never open the requested service.
                 }
 
                 // Strict Open uses a distinct opcode so an older Agent rejects it

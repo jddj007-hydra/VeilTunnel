@@ -27,6 +27,8 @@ internal sealed class TunnelClient
         _log = log;
     }
 
+    internal bool DirectReady => _routes.Warm;
+
     public int ActiveConnections => Volatile.Read(ref _activeConnections);
 
     /// <summary>
@@ -126,6 +128,8 @@ internal sealed class TunnelClient
     {
         Listen();
         var listener = _listener!;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var monitor = _routes.Background ? MonitorAsync(lifetime.Token) : Task.CompletedTask;
 
         try
         {
@@ -150,8 +154,35 @@ internal sealed class TunnelClient
         }
         finally
         {
-            try { listener.Stop(); } catch { /* ignore */ }
+            try { listener.Stop(); } catch { }
+            lifetime.Cancel();
+            await Ignore(monitor);
         }
+    }
+
+    private async Task MonitorAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Clamp(_opt.ProbeIntervalSeconds, 10, 3600)));
+        do
+        {
+            if (!QuicPath.Supported) return;
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(15));
+            await using var owner = new OutboundLink(_opt.Insecure);
+            await using var path = new QuicPath();
+            var attempted = _routes.Current;
+            try
+            {
+                var link = await owner.ConnectAsync(_opt.Server, budget.Token);
+                var result = await EstablishTunnelAsync(link, budget.Token, path, true);
+                result.Crypto?.Dispose();
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                _routes.Record(attempted, false);
+                _log.Debug($"direct probe failed: {Root(ex).Message}");
+            }
+        } while (await timer.WaitForNextTickAsync(ct));
     }
 
     private async Task HandleLocalAsync(TcpClient local, string remoteEp, CancellationToken appCt)
@@ -205,7 +236,7 @@ internal sealed class TunnelClient
 
                     crypto = est.Crypto!;
                     var kind = path.Data != null
-                        ? (_opt.QuicAddress == null ? "QUIC punched (e2e)" : "QUIC direct (e2e)")
+                        ? (path.Punched ? "QUIC punched (e2e)" : "QUIC direct (e2e)")
                         : _opt.IsRelayMode ? $"relay→{_opt.Site} (e2e)" : "e2e";
                     _log.Info($"tunnel established for {remoteEp} ({kind})");
                 }
@@ -254,7 +285,7 @@ internal sealed class TunnelClient
         }
     }
 
-    private async Task<EstablishResult> EstablishTunnelAsync(IFrameLink ws, CancellationToken ct, QuicPath? path = null)
+    private async Task<EstablishResult> EstablishTunnelAsync(IFrameLink ws, CancellationToken ct, QuicPath? path = null, bool probe = false)
     {
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         // Phase 1 & 2 (Mode D only): authenticate to Relay and pair with the site's Agent.
@@ -328,27 +359,30 @@ internal sealed class TunnelClient
                 hkdfInfo: VeilCrypto.DirectHkdfInfo,
                 ct).ConfigureAwait(false);
 
-            var strict = _opt.IsRelayMode && _routes.Strict;
+            var strict = _opt.IsRelayMode && (_routes.Strict || probe);
             var tryDirect = path != null && _opt.IsRelayMode &&
-                _routes.TryDirect(System.Diagnostics.Stopwatch.GetElapsedTime(started));
-            var requestDirect = tryDirect &&
-                QuicPath.CanAttempt(_opt.QuicAddress, e2eToken, _opt.Server, _opt.Insecure);
-            var mapped = tryDirect && _opt.QuicAddress == null
+                (probe || _routes.TryDirect(System.Diagnostics.Stopwatch.GetElapsedTime(started)));
+            var candidate = tryDirect ? _routes.Current : null;
+            var requestDirect = candidate == "ipv6"
+                ? QuicPath.Supported && RelayPolicy.CanCoordinate(_opt.Server, e2eToken, _opt.Insecure)
+                : candidate != null && QuicPath.CanAttempt(candidate, e2eToken, _opt.Server, _opt.Insecure);
+            var mapped = candidate == "stun"
                 ? await path!.DiscoverAsync(_opt.QuicStun, e2eToken, _opt.Server, _opt.Insecure, ct)
                 : null;
             if (strict && !requestDirect && mapped == null)
             {
                 crypto.Dispose();
+                _routes.Record(candidate, false);
                 return EstablishResult.Fail("direct-only requires a viable QUIC candidate", permanent: true);
             }
-            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect, mapped, strict));
+            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect, mapped, strict, probe, requestDirect ? candidate : null));
             await ws.SendAsync(sealedOpen, true, ct).ConfigureAwait(false);
 
             var plainBuf = new byte[4096];
             var statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
             if ((requestDirect || mapped != null) && statusLen > 0 && plainBuf[0] == QuicPath.OfferType)
             {
-                await path!.ChooseAsync(_opt.QuicAddress, plainBuf.AsMemory(0, statusLen), ws, crypto, ct);
+                await path!.ChooseAsync(candidate, plainBuf.AsMemory(0, statusLen), ws, crypto, ct);
                 if (path.Data == null && !strict) _log.Info($"QUIC unavailable; using the paired {_opt.Server.Scheme.ToUpperInvariant()} tunnel");
                 statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
             }
@@ -356,6 +390,11 @@ internal sealed class TunnelClient
             {
                 // Older Agent or no viable candidate. Release the STUN socket immediately.
                 await path!.DisposeAsync();
+            }
+            if (candidate != null)
+            {
+                _routes.Record(candidate, path?.Data != null);
+                _log.Debug($"direct attempt success={path?.Data != null} including pairing {System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0}ms");
             }
             if (statusLen <= 0)
             {

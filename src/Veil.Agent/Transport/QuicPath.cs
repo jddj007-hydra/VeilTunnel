@@ -29,6 +29,7 @@ internal sealed class QuicPath : IAsyncDisposable
     private QuicConnection? _connection;
     private QuicStream? _stream;
     public IFrameLink? Data { get; private set; }
+    public bool Punched => _udp != null;
     public bool Negotiated { get; private set; }
     public static bool Supported => QuicConnection.IsSupported && QuicListener.IsSupported;
 
@@ -142,7 +143,8 @@ internal sealed class QuicPath : IAsyncDisposable
         // Static mode pins the configured IP. Dynamic offers are only accepted
         // after local STUN opt-in, then filtered and challenged in ProbeAsync.
         if (!IPAddress.TryParse(offer.Address, out var bound) || offer.Punch != (_udp != null) ||
-            (!offer.Punch && (!IPAddress.TryParse(address, out var allowed) || !bound.Equals(allowed))))
+            (!offer.Punch && (address == "ipv6" ? !DirectIpv6.Public(bound) :
+                !IPAddress.TryParse(address, out var allowed) || !bound.Equals(allowed))))
         {
             CryptographicOperations.ZeroMemory(offer.Ticket);
             await DisposeAsync();

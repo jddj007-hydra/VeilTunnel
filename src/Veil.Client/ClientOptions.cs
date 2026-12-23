@@ -22,6 +22,9 @@ internal sealed class ClientOptions
     public string E2eToken { get; init; } = string.Empty;
 
     public RouteMode Mode { get; init; }
+    public bool QuicIpv6 { get; init; }
+    public int ProbeIntervalSeconds { get; init; }
+    public string[] QuicAddresses { get; init; } = [];
     public string? QuicAddress { get; init; }
     public string? QuicStun { get; init; }
 

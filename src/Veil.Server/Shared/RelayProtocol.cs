@@ -32,6 +32,7 @@ internal static class RelayProtocol
     public sealed record Candidate(string Key, string Endpoint, long Expires);
 
     public const byte MsgOpen = 0x01;
+    public const byte MsgProbeDirect = 0x44;
     public const byte MsgRequireDirect = 0x43;
     public const byte MsgStatus = 0x02;
 
@@ -65,6 +66,8 @@ internal static class RelayProtocol
         public int Quic { get; set; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public string? UdpEndpoint { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? Candidate { get; set; }
         public string T { get; set; } = string.Empty;
     }
 
@@ -107,12 +110,15 @@ internal static class RelayProtocol
         public string Msg { get; set; } = string.Empty;
     }
 
-    public static byte[] EncodeOpen(string target, bool quic = false, string? udpEndpoint = null, bool strict = false)
-        => EncodeJsonFrame(strict ? MsgRequireDirect : MsgOpen, new OpenRequest { T = target, Quic = udpEndpoint != null ? 2 : quic ? 1 : 0, UdpEndpoint = udpEndpoint });
+    public static byte[] EncodeOpen(string target, bool quic = false, string? udpEndpoint = null, bool strict = false,
+        bool probe = false, string? candidate = null)
+        => EncodeJsonFrame(probe ? MsgProbeDirect : strict ? MsgRequireDirect : MsgOpen,
+            new OpenRequest { T = target, Quic = udpEndpoint != null ? 2 : quic ? (candidate == "ipv6" ? 3 : 1) : 0,
+                UdpEndpoint = udpEndpoint, Candidate = candidate });
 
     public static bool TryDecodeOpen(ReadOnlySpan<byte> data, out OpenRequest? req, out string? error)
     {
-        var type = !data.IsEmpty && data[0] == MsgRequireDirect ? MsgRequireDirect : MsgOpen;
+        var type = !data.IsEmpty && data[0] is MsgRequireDirect or MsgProbeDirect ? data[0] : MsgOpen;
         if (!TryDecodeJsonFrame(data, type, out req, out error))
             return false;
         if (string.IsNullOrWhiteSpace(req?.T))
