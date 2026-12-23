@@ -278,7 +278,12 @@ internal sealed class AgentDataSession
             {
                 var read = await tcp.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
                 if (read == 0)
+                {
+                    // Flush in order before canceling the opposite receive. Canceling
+                    // a WebSocket read first may reset the peer with bytes in flight.
+                    await FrameIo.SafeCloseAsync(ws, LinkClose.NormalClosure, "eof", ct);
                     break;
+                }
 
                 TouchIdle(sessionCts);
                 var sealedFrame = crypto.Seal(buffer.AsSpan(0, read));

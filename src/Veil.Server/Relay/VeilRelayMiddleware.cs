@@ -574,7 +574,10 @@ public sealed class VeilRelayMiddleware
         var a2c = PumpFramesAsync(agentWs, clientWs, bufSize, linked, opts.IdleTimeout,
             n => Interlocked.Add(ref session.BytesAgentToClient, n));
 
-        await Task.WhenAny(c2a, a2c).ConfigureAwait(false);
+        var finished = await Task.WhenAny(c2a, a2c).ConfigureAwait(false);
+        if (!linked.IsCancellationRequested)
+            await FrameIo.SafeCloseAsync(finished == a2c ? clientWs : agentWs,
+                LinkClose.NormalClosure, "eof", linked.Token);
         linked.Cancel();
         await Task.WhenAll(IgnoreAsync(c2a), IgnoreAsync(a2c)).ConfigureAwait(false);
     }

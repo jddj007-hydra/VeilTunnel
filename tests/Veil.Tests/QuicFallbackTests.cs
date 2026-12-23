@@ -35,11 +35,17 @@ public sealed partial class ReverseRelayTests
     [InlineData("127.0.0.1", "127.0.0.2", false, false, false, "ws")]
     [InlineData(null, null, false, true, false)]
     [InlineData(null, null, false, false, true)]
+    [InlineData(null, null, false, false, false, "tcp")]
+    [InlineData(null, null, false, false, false, "tls")]
+    [InlineData(null, null, false, false, false, "quic")]
+    [InlineData(null, null, true, true, true, "tcp")]
+    [InlineData(null, null, false, false, false, "mixed")]
     public async Task RealWssPairChoosesDataPathAndHonorsRevocation(string? bind, string? remote, bool direct,
         bool agentStun = false, bool clientStun = false, string scheme = "wss")
     {
         if (Environment.GetEnvironmentVariable("VEIL_REQUIRE_QUIC") == "1")
             Assert.True(Veil.Client.Core.QuicPath.Supported, "CI requires native QUIC");
+        if (scheme == "quic" && !Veil.Client.Core.QuicPath.Supported) return;
         direct &= Veil.Client.Core.QuicPath.Supported;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = cts.Token;
@@ -56,11 +62,21 @@ public sealed partial class ReverseRelayTests
         using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
         using var echo = new TcpEchoServer();
         var target = $"127.0.0.1:{echo.Start(ct)}";
+        using var pem = new TempPem(cert, key);
+        var native = new NativeRelayOptions { Certificate = pem.Cert, PrivateKey = pem.Key };
+        using var reserved = new TcpListener(IPAddress.Loopback, 0);
+        reserved.Start();
+        var endpointNative = reserved.LocalEndpoint.ToString()!;
+        reserved.Stop();
+        if (scheme is "tcp" or "mixed") native.Tcp = endpointNative;
+        if (scheme == "tls") native.Tls = endpointNative;
+        if (scheme == "quic") native.Quic = endpointNative;
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, o => { if (scheme == "wss") o.UseHttps(cert); }));
         builder.Services.AddVeilRelay(o =>
         {
+            o.Native = native;
             o.Sites = [new() { Id = "lab", Token = "agent-test" }];
             o.Users = [new() { Name = "test", Token = "client-test", AllowedSites = ["lab"], AllowedTargets = [target] }];
         });
@@ -68,10 +84,16 @@ public sealed partial class ReverseRelayTests
         app.UseWebSockets();
         app.UseVeilRelay();
         await app.StartAsync(ct);
-        var uri = new UriBuilder(DirectModeTests.GetWsUri(app, "/api/v1/stream")) { Scheme = scheme }.Uri;
+        var web = DirectModeTests.GetWsUri(app, "/api/v1/stream");
+        var uri = scheme switch
+        {
+            "ws" or "wss" => new UriBuilder(web) { Scheme = scheme }.Uri,
+            "mixed" => new Uri($"tcp://{endpointNative}"),
+            _ => new Uri($"{scheme}://{endpointNative}")
+        };
         using var agent = new AgentWorker(new MutableOptionsMonitor<AgentOptions>(new()
         {
-            QuicStun = agentStun ? server : null, QuicListenAddress = bind, E2eToken = "paired-test", SiteId = "lab", Token = "agent-test", RelayUrl = uri.ToString(), AllowedTargets = [target], Insecure = scheme == "wss"
+            QuicStun = agentStun ? server : null, QuicListenAddress = bind, E2eToken = "paired-test", SiteId = "lab", Token = "agent-test", RelayUrl = (scheme == "mixed" ? web : uri).ToString(), AllowedTargets = [target], Insecure = scheme is "wss" or "tls" or "quic"
         }), app.Services.GetRequiredService<ILogger<AgentWorker>>());
         await agent.StartAsync(ct);
         var registry = app.Services.GetRequiredService<VeilRelayRegistry>();
@@ -79,7 +101,7 @@ public sealed partial class ReverseRelayTests
         var client = new TunnelClient(new ClientOptions
         {
             QuicStun = clientStun ? server : null, QuicAddress = remote, E2eToken = "paired-test", Server = uri, Site = "lab", User = "test", Token = "client-test", Local = "127.0.0.1:0",
-            Remote = target, Insecure = scheme == "wss", Reconnect = false
+            Remote = target, Insecure = scheme is "wss" or "tls" or "quic", Reconnect = false
         }, new Log(Veil.Client.LogLevel.Info));
         var endpoint = client.Listen();
         var run = client.RunAsync(ct);
@@ -113,5 +135,18 @@ public sealed partial class ReverseRelayTests
             try { await run; } catch (OperationCanceledException) { }
             await agent.StopAsync(CancellationToken.None);
         }
+    }
+
+    private sealed class TempPem : IDisposable
+    {
+        private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory();
+        public string Cert => Path.Combine(_dir.FullName, "cert.pem");
+        public string Key => Path.Combine(_dir.FullName, "key.pem");
+        public TempPem(X509Certificate2 cert, RSA key)
+        {
+            File.WriteAllText(Cert, cert.ExportCertificatePem());
+            File.WriteAllText(Key, key.ExportPkcs8PrivateKeyPem());
+        }
+        public void Dispose() => _dir.Delete(true);
     }
 }

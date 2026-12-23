@@ -243,7 +243,7 @@ public sealed class AgentWorker : BackgroundService
         {
             // config reload or heartbeat timeout
         }
-        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or WebSocketException or System.Security.Authentication.AuthenticationException or IOException or CryptographicException or InvalidOperationException)
+        catch (Exception ex) when (ex is PlatformNotSupportedException or System.Net.Sockets.SocketException or WebSocketException or System.Security.Authentication.AuthenticationException or IOException or CryptographicException or InvalidOperationException)
         {
             _logger.LogWarning("Control connection lost: {Msg}", RootMessage(ex));
         }
@@ -489,9 +489,9 @@ public sealed class AgentWorker : BackgroundService
 
         if (string.IsNullOrWhiteSpace(opts.RelayUrl) ||
             !Uri.TryCreate(opts.RelayUrl.Trim(), UriKind.Absolute, out relayUri) ||
-            (relayUri.Scheme != "ws" && relayUri.Scheme != "wss"))
+            (relayUri.Scheme is not ("ws" or "wss") && !RelayPolicy.IsNative(relayUri)))
         {
-            error = "VeilAgent:RelayUrl must be a ws:// or wss:// URL";
+            error = "VeilAgent:RelayUrl requires ws, wss, tcp, tls or quic";
             return false;
         }
 

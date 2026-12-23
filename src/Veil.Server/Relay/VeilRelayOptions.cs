@@ -8,6 +8,7 @@ namespace Veil.Server.Relay;
 /// </summary>
 public sealed class VeilRelayOptions
 {
+    public NativeRelayOptions? Native { get; set; }
     public MeshHubOptions? Mesh { get; set; }
 
     public const string SectionName = "VeilRelay";

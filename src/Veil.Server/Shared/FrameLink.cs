@@ -55,6 +55,7 @@ internal sealed class OutboundLink(bool insecure) : IAsyncDisposable
     public async Task<IFrameLink> ConnectAsync(Uri uri, CancellationToken ct)
     {
         if (Link != null) throw new InvalidOperationException("Already connected");
+        if (uri.Scheme is not ("ws" or "wss")) return Link = await StreamLink.DialAsync(uri, insecure, ct);
         var socket = new ClientWebSocket();
         Link = new WebSocketLink(socket);
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
