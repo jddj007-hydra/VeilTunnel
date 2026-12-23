@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Run only on a disposable Linux runner. Every network change stays inside a new namespace.
+set -euo pipefail
+umask 077
+dotnet=$1
+relay=$2
+agent=$3
+tmp=$(mktemp -d)
+ns="veil-$$"
+created=()
+run() { local site=$1; shift; ip netns exec "$ns-$site" "$@"; }
+cleanup() {
+  status=$?
+  set +e
+  if ((status)); then
+    tail -n 40 "$tmp"/*.log
+    for i in 1 2 h; do run "$i" ip route; run "$i" wg show mesh latest-handshakes; done
+  fi
+  for n in "${created[@]}"; do
+    ip netns pids "$n" | xargs -r kill
+    ip netns del "$n"
+  done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+for site in h 1 2 r1 r2; do
+  ip netns add "$ns-$site"
+  created+=("$ns-$site")
+  run "$site" ip link set lo up
+done
+run h ip addr add 203.0.113.1/32 dev lo
+run h sysctl -qw net.ipv4.ip_forward=1
+for i in 1 2; do
+  r=r$i
+  run h ip link add "net$i" type veth peer name wan netns "$ns-$r"
+  run "$r" ip link add lan type veth peer name eth0 netns "$ns-$i"
+  run h ip addr add "198.18.$i.1/30" dev "net$i"
+  run h ip link set "net$i" up
+  run "$r" ip addr add "198.18.$i.2/30" dev wan
+  run "$r" ip link set wan up
+  run "$r" ip route add default via "198.18.$i.1"
+  run "$r" ip addr add "172.16.$i.1/24" dev lan
+  run "$r" ip link set lan up
+  run "$r" sysctl -qw net.ipv4.ip_forward=1
+  run "$r" iptables -t nat -A POSTROUTING -o wan -j MASQUERADE
+  run "$r" iptables -A FORWARD -i wan -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
+  run "$i" ip addr add "172.16.$i.2/24" dev eth0
+  run "$i" ip link set eth0 up
+  run "$i" ip route add default via "172.16.$i.1"
+done
+
+for i in h 1 2; do
+  wg genkey > "$tmp/$i"
+  wg pubkey < "$tmp/$i" > "$tmp/$i.pub"
+  run "$i" ip link add mesh type wireguard
+  run "$i" wg set mesh listen-port 51900 private-key "$tmp/$i"
+  run "$i" ip link set mesh up
+done
+pub() { cat "$tmp/$1.pub"; }
+run h ip addr add 10.221.0.254/24 dev mesh
+for i in 1 2; do
+  j=$((3-i))
+  run h wg set mesh peer "$(pub "$i")" allowed-ips "10.221.0.$i/32"
+  run "$i" ip addr add "10.221.0.$i/24" dev mesh
+  run "$i" wg set mesh peer "$(pub h)" endpoint 203.0.113.1:51900 allowed-ips 10.221.0.254/32 persistent-keepalive 10
+  run "$i" wg set mesh peer "$(pub "$j")" allowed-ips "10.221.0.$j/32"
+  run "$i" ping -nqc 1 -W 3 10.221.0.254
+  cat > "$tmp/site$i.json" <<JSON
+{"VeilAgent":{"SiteId":"site$i","Token":"lab-$i","RelayUrl":"wss://203.0.113.1:8443/api/v1/stream",
+ "AllowedTargets":[],"Mesh":{"Interface":"mesh","Links":[{"PublicKey":"$(pub "$j")","Probe":"10.221.0.$j"}]}}}
+JSON
+done
+
+# A short-lived lab certificate only trusted in these two Agent processes.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/key" -out "$tmp/cert" -days 1 \
+  -subj /CN=203.0.113.1 -addext subjectAltName=IP:203.0.113.1 2>/dev/null
+cat > "$tmp/hub.json" <<JSON
+{"Kestrel":{"Endpoints":{"Https":{"Url":"https://203.0.113.1:8443","Certificate":{"Path":"$tmp/cert","KeyPath":"$tmp/key"}}}},
+ "VeilRelay":{"Sites":[{"Id":"site1","Token":"lab-1","WgPublicKey":"$(pub 1)"},
+ {"Id":"site2","Token":"lab-2","WgPublicKey":"$(pub 2)"}],"Mesh":{"Interface":"mesh","Pairs":[{"A":"site1","B":"site2"}]}}}
+JSON
+run h "$dotnet" "$relay/veil-relay.dll" --config "$tmp/hub.json" > "$tmp/hub.log" 2>&1 &
+for i in 1 2; do
+  run "$i" env SSL_CERT_FILE="$tmp/cert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/site$i.json" > "$tmp/$i.log" 2>&1 &
+done
+wait_for() {
+  for _ in {1..50}; do
+    if "$@"; then return 0; fi
+    sleep 1
+  done
+  echo "Timed out waiting for $1" >&2
+  return 1
+}
+for i in 1 2; do
+  wait_for grep -qi 'reachable=true' "$tmp/$i.log"
+  run "$i" ping -nqc 2 -W 1 "10.221.0.$((3-i))"
+  run "$i" ping -nqc 1 -W 1 10.221.0.254
+done
+echo 'Mesh direct and hub paths verified behind two NATs'
