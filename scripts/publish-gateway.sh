@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Build one self-contained Client and one Agent. No system installation.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+rid=${1:?usage: publish-gateway.sh linux-arm64|linux-x64 [output directory]}
+case "$rid" in
+  linux-arm64) arch=arm64 ;;
+  linux-x64) arch=amd64 ;;
+  *) echo "Unsupported RID: $rid" >&2; exit 2 ;;
+esac
+out=${2:-"$root/artifacts/gateways"}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+CGO_ENABLED=0 GOARCH="$arch" GOOS=linux go build -C "$root/tools/veil-dgram" \
+  -trimpath -mod=readonly -buildvcs=false -ldflags="-s -w" -o "$stage/veil-dgram" .
+for component in Agent Client; do
+  role=${component,,}
+  name="veilnet-$role-$rid"
+  path="$stage/$name"
+  dotnet publish "$root/src/Veil.$component" -c Release -r "$rid" --self-contained true \
+    -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true \
+    -p:DebugType=None -p:DebugSymbols=false -o "$path/bin"
+  install -m 755 "$stage/veil-dgram" "$path/bin/veil-dgram"
+  app=veil
+  if [[ $role == agent ]]; then app=veil-agent; fi
+  for bin in "$path/bin/$app" "$path/bin/veil-dgram"; do
+    if [[ $arch == arm64 ]]; then readelf -h "$bin" | grep 'Machine:.*AArch64'
+    else readelf -h "$bin" | grep 'Machine:.*X86-64'; fi
+  done
+  cp "$root/docs/veilnet.md" "$path/"
+  (cd "$path"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >SHA256SUMS)
+  tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
+  (cd "$out"; sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")
+  du -sh "$path" "$out/$name.tar.gz"
+done

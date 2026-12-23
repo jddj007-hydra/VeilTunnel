@@ -1,0 +1,40 @@
+name: VeilNet gateways
+on:
+  push:
+    branches: [feat/veilnet-gateways]
+  pull_request:
+    branches: [main, feat/veilnet]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gateway:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+          - runner: ubuntu-24.04
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: tools/veil-dgram/go.sum
+      - name: Build standalone Linux gateways
+        run: |
+          uname -m
+          dotnet publish src/Veil.Relay -c Release -o "$RUNNER_TEMP/relay"
+          bash scripts/publish-gateway.sh linux-${{ matrix.arch }} "$RUNNER_TEMP/packages"
+      - name: Exercise packaged Linux endpoints
+        run: |
+          sudo bash scripts/gateway-lab.sh "$RUNNER_TEMP/packages" linux-${{ matrix.arch }} "$(command -v dotnet)" "$RUNNER_TEMP/relay"
