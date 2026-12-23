@@ -5,6 +5,7 @@ out=$(realpath "$1")
 rid=$2
 dotnet=$3
 relay=$4
+root=${5:-}
 tmp=$(mktemp -d)
 ns="vg-$$"
 cleanup() {
@@ -49,27 +50,60 @@ cat > "$tmp/agent.json" <<'JSON'
 "VeilNet":{"Address":"10.87.0.1","Peer":"10.87.0.2","Datagrams":true}}}
 JSON
 cat > "$tmp/client.json" <<'JSON'
-{"nodes":{"lab":{"site":"arm","user":"lab","token":"lab-client","server":"tcp://172.28.91.1:18489",
+{"nodes":{"gateway":{"site":"arm","user":"lab","token":"lab-client","server":"tcp://172.28.91.1:18489",
 "remote":"net://lab","e2eToken":"test-private-key","quicAddress":"172.28.91.1","connectionMode":"direct-only",
 "reconnect":false,"veilNet":{"address":"10.87.0.2","peer":"10.87.0.1","datagrams":true}}}}
 JSON
 run a "$dotnet" "$relay/veil-relay.dll" --config "$tmp/relay.json" --urls http://127.0.0.1:18090 >"$tmp/relay.log" 2>&1 &
 wait_for grep -q 'Now listening' "$tmp/relay.log"
-run a "$tmp/veilnet-agent-$rid/bin/veil-agent" --config "$tmp/agent.json" >"$tmp/agent.log" 2>&1 &
+agent=("$tmp/veilnet-agent-$rid/bin/veil-agent" --config "$tmp/agent.json")
+client=("$tmp/veilnet-client-$rid/bin/veil" --config "$tmp/client.json" gateway)
+if [[ -n $root ]]; then
+  ow=(chroot "$root" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DOTNET_EnableDiagnostics=0)
+  for role in agent client; do
+    name="veilnet-$role-$rid"
+    cp -R "$tmp/$name" "$root/tmp/$name"
+    "${ow[@]}" /bin/sh "/tmp/$name/install.sh"
+    if "${ow[@]}" /bin/sh "/tmp/$name/install.sh" >/dev/null 2>&1; then exit 1; fi
+    cfg="$root/etc/veilnet/$role.json"
+    install -m 644 "$tmp/$role.json" "$cfg"
+    if "${ow[@]}" "/etc/init.d/veilnet-$role" check >/dev/null 2>&1; then exit 1; fi
+    chmod 600 "$cfg"
+    "${ow[@]}" "/etc/init.d/veilnet-$role" check
+  done
+  agent=("${ow[@]}" /opt/veilnet-agent/bin/veil-agent --config /etc/veilnet/agent.json)
+  client=("${ow[@]}" /opt/veilnet-client/bin/veil --config /etc/veilnet/client.json gateway)
+fi
+ip netns exec "$ns-a" "${agent[@]}" >"$tmp/agent.log" 2>&1 &
+agent_pid=$!
 wait_for grep -q 'Agent online' "$tmp/agent.log"
-ip netns exec "$ns-b" "$tmp/veilnet-client-$rid/bin/veil" --config "$tmp/client.json" lab >"$tmp/client.log" 2>&1 &
+ip netns exec "$ns-b" "${client[@]}" >"$tmp/client.log" 2>&1 &
 pid=$!
 wait_for grep -q 'active via QUIC direct DATAGRAM' "$tmp/client.log"
 run a ping -nqc 3 -s 1092 -M do -W 2 10.87.0.2
 run b ping -nqc 3 -s 1092 -M do -W 2 10.87.0.1
 head -c 4194304 /dev/urandom > "$tmp/bulk"
-run a python3 -m http.server 12224 --bind 10.87.0.1 --directory "$tmp" >"$tmp/http.log" 2>&1 &
+mkdir "$tmp/http"
+mv "$tmp/bulk" "$tmp/http/"
+run a python3 -u -m http.server 12224 --bind 10.87.0.1 --directory "$tmp/http" >"$tmp/http.log" 2>&1 &
+wait_for grep -q 'Serving HTTP' "$tmp/http.log"
 run b curl --noproxy '*' --retry 4 --retry-connrefused -fsS --max-time 20 http://10.87.0.1:12224/bulk -o "$tmp/copy"
-cmp "$tmp/bulk" "$tmp/copy"
+cmp "$tmp/http/bulk" "$tmp/copy"
 grep -E 'VmRSS|VmHWM' /proc/"$pid"/status
 kill -TERM "$pid"
 wait "$pid" || true
 gone() { ! run "$1" ip link show veil0 >/dev/null 2>&1; }
 wait_for gone a
 wait_for gone b
+kill -TERM "$agent_pid"
+wait "$agent_pid" || true
+if [[ -n $root ]]; then
+  for role in agent client; do
+    "${ow[@]}" /bin/sh "/opt/veilnet-$role/remove.sh"
+    cmp "$tmp/$role.json" "$root/etc/veilnet/$role.json"
+    test ! -e "$root/etc/init.d/veilnet-$role"
+    test ! -e "$root/opt/veilnet-$role"
+  done
+  echo "Verified OpenWrt $rid install, permission checks, offline removal and config retention"
+fi
 echo "Verified $rid native $(uname -m) TUN, QUIC DATAGRAM, bidirectional ping, 4 MiB TCP and cleanup"

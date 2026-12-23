@@ -38,3 +38,15 @@ jobs:
       - name: Exercise packaged Linux endpoints
         run: |
           sudo bash scripts/gateway-lab.sh "$RUNNER_TEMP/packages" linux-${{ matrix.arch }} "$(command -v dotnet)" "$RUNNER_TEMP/relay"
+      - name: Build OpenWrt musl endpoints
+        run: bash scripts/publish-gateway.sh linux-musl-${{ matrix.arch }} "$RUNNER_TEMP/packages"
+      - name: Exercise OpenWrt rootfs on the native runner
+        run: |
+          sudo unshare --mount --propagation private bash scripts/openwrt-lab.sh "$RUNNER_TEMP/packages" "${{ matrix.arch }}" "$(command -v dotnet)" "$RUNNER_TEMP/relay"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
+        with:
+          name: veilnet-${{ matrix.arch }}
+          path: ${{ runner.temp }}/packages/
+          if-no-files-found: error
+          retention-days: 7
