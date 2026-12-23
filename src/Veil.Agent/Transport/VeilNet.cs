@@ -113,13 +113,27 @@ internal sealed class VeilNetPlan
         IPacketDevice dev = OperatingSystem.IsWindows() ? new WindowsTun(_name) : new LinuxTun(_name);
         try
         {
-            if (dev is WindowsTun win)
+            if (OperatingSystem.IsWindows() && dev is WindowsTun win)
             {
                 string id = win.Index.ToString();
                 Task Net(params string[] args) => InterfaceCommand.Execute(
                     Path.Combine(Environment.SystemDirectory, "netsh.exe"), ct, ["interface", "ipv4", .. args, "store=active"]);
                 await Net("set", "subinterface", id, $"mtu={Mtu}");
                 await Net("add", "address", $"name={id}", $"address={_address}", "mask=255.255.255.255");
+                // netsh returns while Windows still has a tentative address.
+                // Do not publish a usable session until DAD has completed.
+                for (int i = 0; ; i++)
+                {
+                    var adapter = NetworkInterface.GetAllNetworkInterfaces()
+                        .FirstOrDefault(n => n.Name.Equals(_name, StringComparison.OrdinalIgnoreCase));
+                    var local = adapter?.GetIPProperties().UnicastAddresses
+                        .FirstOrDefault(a => a.Address.ToString() == _address);
+                    if (adapter?.OperationalStatus == OperationalStatus.Up &&
+                        local?.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Preferred) break;
+                    if (i == 80 || local?.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Duplicate)
+                        throw new IOException($"Wintun {_name} is not ready ({adapter?.OperationalStatus}, {local?.DuplicateAddressDetectionState})");
+                    await Task.Delay(100, ct);
+                }
                 foreach (var prefix in _routes)
                     await Net("add", "route", $"prefix={prefix}", $"interface={id}", "nexthop=0.0.0.0");
             }

@@ -144,7 +144,13 @@ public class VeilNetTests
             var address = IPAddress.Parse(cfg.Address);
             var peer = IPAddress.Parse(cfg.Peer);
             using var udp = new UdpClient(AddressFamily.InterNetwork);
-            udp.Connect(peer, 38651);
+            try { udp.Connect(peer, 38651); }
+            catch (SocketException)
+            {
+                using var routes = System.Diagnostics.Process.Start("route.exe", "print 10.88.*");
+                routes?.WaitForExit(3000);
+                throw;
+            }
             byte[] payload = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
             var packet = new byte[65535];
             int n;
