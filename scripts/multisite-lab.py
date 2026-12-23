@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
 import os
+import secrets
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -84,7 +85,7 @@ def plan(edge, s):
 
 
 def server(port):
-    cfg = dict(Native={"Tcp": f"{ip['r']}:{port}"},
+    cfg = dict(AdminToken=(work / "admin.token").read_text(), Native={"Tcp": f"{ip['r']}:{port}"},
                Sites=[dict(Id=s, Token="site-" + s, AllowedTargets=[
                    "net://" + e for e in edges if e.endswith(s)]) for s in "bc"],
                Users=[dict(Name=e, Token="user-" + e, AllowedSites=[e[1]],
@@ -132,6 +133,11 @@ def failover(old, new):
     wait(lambda: all(f"agent online site={s} " in logfile.read_bytes()[offset:].decode(errors="replace")
                      for s in "bc"),
          "missing standby registrations")
+    sources = [value for port in (old, new) for value in
+               ("--source", f"http://127.0.0.1:{port + 100}/admin/sites", str(work / "admin.token"))]
+    discovery = [sys.executable, str(Path("deploy/multisite/discover.py").resolve()), *sources]
+    view = json.loads(run("r", *discovery).stdout)
+    assert view == {"unavailable": [], "sites": [{"id": s, "onlineVia": [1, 2]} for s in "bc"]}
     before = {s: (work / f"client-{s}.log").stat().st_size for s in "ab"}
     start_time = time.monotonic()
     stop(str(old))
@@ -150,6 +156,11 @@ def failover(old, new):
 
     wait(switched, "did not reauthorize all edges on surviving relay", limit=75)
     elapsed = time.monotonic() - start_time
+    partial = run("r", *discovery, check=False)
+    assert partial.returncode == 2
+    assert json.loads(partial.stdout) == {"unavailable": [1], "sites": [
+        {"id": s, "onlineVia": [2]} for s in "bc"]}
+    print("Verified authenticated discovery and partial Relay outage")
     for s, t in itertools.permutations(sites, 2):
         ping(s, t)
     print(f"Verified relay {old} -> {new} in {elapsed:.2f}s with two strict direct edges and one relay-only", flush=True)
@@ -222,6 +233,7 @@ def soak(seconds):
 
 def exercise():
     setup()
+    (work / "admin.token").write_text(secrets.token_hex(32))
     server(18901)
     for s in "bc":
         serve(s)
