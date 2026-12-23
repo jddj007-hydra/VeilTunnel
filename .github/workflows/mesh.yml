@@ -1,5 +1,12 @@
 name: Mesh Linux
 on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Multisite soak seconds (1-14400)
+        type: number
+        required: true
+        default: 1800
   push:
     branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet, feat/veilnet-gateways]
   pull_request:
@@ -44,8 +51,32 @@ jobs:
           cp /tmp/veil-dgram /tmp/veil-client/
           sudo apt-get update -qq
           sudo apt-get install -y wireguard-tools iproute2 iptables iputils-ping
-          sudo python3 scripts/multisite-lab.py "$(command -v dotnet)" /tmp/veil-relay /tmp/veil-agent /tmp/veil-client
           sudo bash scripts/mesh-lab.sh "$(command -v dotnet)" /tmp/veil-relay /tmp/veil-agent /tmp/veil-client "$RUNNER_TEMP/native/usr/lib/x86_64-linux-gnu"
+
+  multisite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || 15 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: tools/veil-dgram/go.sum
+      - name: Verify full mesh, route withdrawal, Relay failover and sustained traffic
+        env:
+          SOAK_SECONDS: ${{ inputs.seconds || 300 }}
+        run: |
+          dotnet publish src/Veil.Relay -c Release -o /tmp/veil-relay
+          dotnet publish src/Veil.Agent -c Release -o /tmp/veil-agent
+          dotnet publish src/Veil.Client -c Release -o /tmp/veil-client
+          go build -C tools/veil-dgram -mod=readonly -o /tmp/veil-agent/veil-dgram .
+          cp /tmp/veil-agent/veil-dgram /tmp/veil-client/
+          sudo python3 scripts/multisite-lab.py "$(command -v dotnet)" /tmp/veil-relay /tmp/veil-agent /tmp/veil-client "$SOAK_SECONDS"
 
   windows:
     runs-on: windows-2025

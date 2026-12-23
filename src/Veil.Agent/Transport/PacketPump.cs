@@ -54,16 +54,19 @@ internal static class PacketPump
         // Each buffer has exactly one owner. Read the TUN directly into the next
         // slot, then give it back only after SendAsync has finished with it.
         var available = Channel.CreateBounded<byte[]>(capacity);
-        var buffers = new byte[capacity + 1][];
-        for (int i = 0; i < buffers.Length; i++)
+        // Only the reader grows this list. An idle link needs one buffer,
+        // a busy one at most capacity in flight and one extra for the next read.
+        var buffers = new List<byte[]>(capacity + 1);
+        byte[] Allocate()
         {
-            buffers[i] = new byte[plan.Mtu + 1]; // truncated oversized frames fail validation
-            if (i < capacity) available.Writer.TryWrite(buffers[i]);
+            var packet = new byte[plan.Mtu + 1]; // truncated oversized frames fail validation
+            buffers.Add(packet);
+            return packet;
         }
 
         void ReadDevice()
         {
-            var buffer = buffers[capacity];
+            var buffer = Allocate();
             while (!stop.IsCancellationRequested)
             {
                 int n = device.Read(buffer, stop);
@@ -74,8 +77,12 @@ internal static class PacketPump
                 }
                 if (!available.Reader.TryRead(out var next))
                 {
-                    Interlocked.Increment(ref stats.QueueFull);
-                    continue;
+                    if (buffers.Count == capacity + 1)
+                    {
+                        Interlocked.Increment(ref stats.QueueFull);
+                        continue;
+                    }
+                    next = Allocate();
                 }
                 if (!outbound.Writer.TryWrite((buffer, n))) throw new InvalidOperationException("IP queue accounting");
                 buffer = next;
@@ -136,7 +143,7 @@ internal static class PacketPump
         finally
         {
             foreach (var b in buffers) CryptographicOperations.ZeroMemory(b);
-            report($"VeilNet final {stats}");
+            report($"VeilNet final {stats} readBuffers={buffers.Count}");
         }
     }
 }

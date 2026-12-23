@@ -117,7 +117,9 @@ internal sealed class AgentDataSession
 
             using (e2eCrypto)
             {
-                var recvCap = Math.Max(_options.BufferSize, 64 * 1024);
+                // Only the bounded Open envelope uses these buffers for network
+                // sessions. PacketPump owns its own MTU-sized data buffers.
+                var recvCap = TargetMatcher.IsNetwork(_dial.Target) ? 4096 : Math.Max(_options.BufferSize, 64 * 1024);
                 var sealedBuf = new byte[recvCap + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
                 var plainBuf = new byte[recvCap];
 

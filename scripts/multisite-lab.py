@@ -1,4 +1,5 @@
 """Disposable Linux runner. Isolated switches, endpoints, tun devices and Relay."""
+from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
 import os
@@ -125,8 +126,11 @@ def ping(s, t):
 
 
 def failover(old, new):
+    logfile = work / f"{new}.log"
+    offset = logfile.stat().st_size if logfile.exists() else 0
     server(new)
-    wait(lambda: (work / f"{new}.log").read_text().count("agent online site=") >= 2,
+    wait(lambda: all(f"agent online site={s} " in logfile.read_bytes()[offset:].decode(errors="replace")
+                     for s in "bc"),
          "missing standby registrations")
     before = {s: (work / f"client-{s}.log").stat().st_size for s in "ab"}
     start_time = time.monotonic()
@@ -149,6 +153,71 @@ def failover(old, new):
     for s, t in itertools.permutations(sites, 2):
         ping(s, t)
     print(f"Verified relay {old} -> {new} in {elapsed:.2f}s with two strict direct edges and one relay-only", flush=True)
+
+
+def sample():
+    # Include the QUIC helper processes in each namespace. Report per-host
+    # aggregates, not just the parent process that owns the TUN.
+    rss = fds = processes = 0
+    for s in sites:
+        for pid in sp.check_output(["ip", "netns", "pids", ns[s]], text=True).split():
+            proc = Path("/proc") / pid
+            try:
+                status = (proc / "status").read_text()
+                rss += sum(int(row.split()[1]) for row in status.splitlines() if row.startswith("VmRSS:"))
+                fds += len(list((proc / "fd").iterdir()))
+                processes += 1
+            except FileNotFoundError:
+                pass
+    return processes, rss, fds
+
+
+def soak(seconds):
+    payload = work / "data"
+    payload.mkdir()
+    source = payload / "sample"
+    source.write_bytes(os.urandom(1024 * 1024))
+    for s in sites:
+        start(s, "http-" + s, [sys.executable, "-m", "http.server", "12080",
+                               "--bind", lan[s], "--directory", str(payload)])
+
+    def transfer(pair):
+        src, dst = pair
+        path = work / (src + dst + ".copy")
+        run(src, "curl", "--noproxy", "*", "-fsS", "--max-time", "6", "--retry", "1",
+            "--retry-connrefused", "--interface", lan[src], "-o", str(path),
+            f"http://{lan[dst]}:12080/sample")
+        if path.read_bytes() != source.read_bytes():
+            raise RuntimeError("payload mismatch " + src + dst)
+
+    begin = time.monotonic()
+    next_fault = begin + 120
+    current, standby = 18901, 18902
+    rounds = faults = 0
+    samples = []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        while time.monotonic() - begin < seconds:
+            if time.monotonic() >= next_fault:
+                failover(current, standby)
+                current, standby = standby, current
+                next_fault = time.monotonic() + 120
+                faults += 1
+            list(pool.map(transfer, itertools.permutations(sites, 2)))
+            rounds += 1
+            if rounds == 1 or rounds % 10 == 0:
+                values = sample()
+                samples.append(values)
+                print(f"sample round={rounds} processes={values[0]} rssKiB={values[1]} fds={values[2]}", flush=True)
+                if not online() or any(p.poll() is not None for p in children.values()):
+                    raise RuntimeError("lost route or process")
+            time.sleep(1)
+    last = sample()
+    # Allow runtime warmup, but reject runaway growth and leaked helpers.
+    first = samples[0]
+    if last[0] > first[0] + 2 or last[2] > first[2] + 96 or last[1] > first[1] + 384 * 1024:
+        raise RuntimeError(f"resource budget exceeded {first} -> {last}")
+    print(f"Verified soak seconds={time.monotonic()-begin:.1f} MiB={rounds*6} "
+          f"faults={faults} first={first} last={last}", flush=True)
 
 
 def exercise():
@@ -181,6 +250,11 @@ def exercise():
     wait(online, "relay-only edge")
     failover(18901, 18902)
     failover(18902, 18901)
+    if len(sys.argv) == 6:
+        seconds = int(sys.argv[5])
+        if not 1 <= seconds <= 14400:
+            raise ValueError("soak duration must be 1..14400 seconds")
+        soak(seconds)
 
 
 os.umask(0o077)
