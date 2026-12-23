@@ -130,7 +130,8 @@ public sealed class AgentWorker : BackgroundService
             _connCts = connCts;
 
         var ct = connCts.Token;
-        using var ws = AgentDataSession.CreateWebSocket(opts);
+        await using var owner = new OutboundLink(opts.Insecure);
+        IFrameLink ws;
         var connectedOk = false;
         var authRejected = false;
 
@@ -141,7 +142,7 @@ public sealed class AgentWorker : BackgroundService
                 connectCts.CancelAfter(opts.ConnectTimeout);
                 _logger.LogInformation("Connecting to relay {Url} as site={Site}…",
                     relayUri.GetLeftPart(UriPartial.Path), opts.SiteId);
-                await ws.ConnectAsync(relayUri, connectCts.Token).ConfigureAwait(false);
+                ws = await owner.ConnectAsync(relayUri, connectCts.Token).ConfigureAwait(false);
             }
 
             VeilCrypto crypto;
@@ -149,14 +150,14 @@ public sealed class AgentWorker : BackgroundService
             {
                 hsCts.CancelAfter(opts.ConnectTimeout);
                 crypto = await VeilCrypto.ClientHandshakeAsync(
-                    (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
-                    (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                    (buf, c) => FrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                    (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                     token: string.Empty,
                     hkdfInfo: VeilCrypto.RelayHkdfInfo,
                     hsCts.Token).ConfigureAwait(false);
             }
 
-            using var channel = new SealedWsChannel(ws, crypto, maxPlaintextBytes: 64 * 1024);
+            using var channel = new SealedChannel(ws, crypto, maxPlaintextBytes: 64 * 1024);
 
             var hostname = string.IsNullOrWhiteSpace(opts.Hostname) ? Environment.MachineName : opts.Hostname.Trim();
             var proof = RelayProtocol.ComputeAgentProof(token, opts.SiteId, channel.TranscriptHash);
@@ -242,7 +243,7 @@ public sealed class AgentWorker : BackgroundService
         {
             // config reload or heartbeat timeout
         }
-        catch (Exception ex) when (ex is WebSocketException or IOException or CryptographicException or InvalidOperationException)
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or WebSocketException or System.Security.Authentication.AuthenticationException or IOException or CryptographicException or InvalidOperationException)
         {
             _logger.LogWarning("Control connection lost: {Msg}", RootMessage(ex));
         }
@@ -254,7 +255,7 @@ public sealed class AgentWorker : BackgroundService
                     _connCts = null;
             }
 
-            await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(owner.Link, LinkClose.NormalClosure, "bye", CancellationToken.None)
                 .ConfigureAwait(false);
         }
 
@@ -262,7 +263,7 @@ public sealed class AgentWorker : BackgroundService
     }
 
     private async Task RunHeartbeatLoopAsync(
-        SealedWsChannel channel,
+        SealedChannel channel,
         AgentOptions opts,
         Func<Task> preparePongWait,
         CancellationTokenSource connCts)
@@ -293,7 +294,7 @@ public sealed class AgentWorker : BackgroundService
 
     private async Task RunControlReceiveLoopAsync(
         MeshSession? mesh,
-        SealedWsChannel channel,
+        SealedChannel channel,
         AgentOptions opts,
         Uri relayUri,
         Action onPong,
@@ -348,7 +349,7 @@ public sealed class AgentWorker : BackgroundService
 
     private async Task HandleDialCommandAsync(
         RelayProtocol.RelayDialCommand dial,
-        SealedWsChannel controlChannel,
+        SealedChannel controlChannel,
         AgentOptions opts,
         Uri relayUri,
         CancellationToken ct)
@@ -412,7 +413,7 @@ public sealed class AgentWorker : BackgroundService
     }
 
     private static async Task SendDialRejectAsync(
-        SealedWsChannel channel,
+        SealedChannel channel,
         string sid,
         byte status,
         string msg,

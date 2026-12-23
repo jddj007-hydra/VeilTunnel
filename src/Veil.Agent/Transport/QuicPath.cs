@@ -28,7 +28,7 @@ internal sealed class QuicPath : IAsyncDisposable
     private UdpPunch? _udp;
     private QuicConnection? _connection;
     private QuicStream? _stream;
-    public WebSocket? Data { get; private set; }
+    public IFrameLink? Data { get; private set; }
     public bool Negotiated { get; private set; }
     public static bool Supported => QuicConnection.IsSupported && QuicListener.IsSupported;
 
@@ -47,7 +47,7 @@ internal sealed class QuicPath : IAsyncDisposable
 
     // Both the pin and the one-use ticket travel ONLY in the authenticated E2E session
     // that contains Open. There is no user/target selector on the UDP listener.
-    public async Task OfferAsync(string bindAddress, WebSocket control, VeilCrypto crypto, CancellationToken ct,
+    public async Task OfferAsync(string bindAddress, IFrameLink control, VeilCrypto crypto, CancellationToken ct,
         IPEndPoint? peer = null)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -87,7 +87,7 @@ internal sealed class QuicPath : IAsyncDisposable
         decision.CancelAfter(TimeSpan.FromSeconds(5));
         await SendAsync(control, crypto, RelayProtocol.EncodeJsonFrame(OfferType, offer), decision.Token);
         var choice = new byte[128];
-        var readChoice = WsFrameIo.ReceiveBinaryMessageAsync(control, choice, decision.Token);
+        var readChoice = FrameIo.ReceiveBinaryMessageAsync(control, choice, decision.Token);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(decision.Token);
         attempt.CancelAfter(peer == null ? AttemptMs : 3600);
         var accept = AcceptAsync(listener, offer.Ticket, peer, attempt.Token);
@@ -129,10 +129,10 @@ internal sealed class QuicPath : IAsyncDisposable
         if (!CryptographicOperations.FixedTimeEquals(ticket, proof))
             throw new AuthenticationException("Wrong QUIC session");
         await _stream.WriteAsync(new byte[] { 1 }, ct);
-        Data = WebSocket.CreateFromStream(_stream, true, null, TimeSpan.FromSeconds(20));
+        Data = new WebSocketLink(WebSocket.CreateFromStream(_stream, true, null, TimeSpan.FromSeconds(20)));
     }
 
-    public async Task ChooseAsync(string? address, ReadOnlyMemory<byte> frame, WebSocket control,
+    public async Task ChooseAsync(string? address, ReadOnlyMemory<byte> frame, IFrameLink control,
         VeilCrypto crypto, CancellationToken ct)
     {
         Negotiated = true;
@@ -206,7 +206,7 @@ internal sealed class QuicPath : IAsyncDisposable
         var ready = new byte[1];
         await _stream.ReadExactlyAsync(ready, ct);
         if (ready[0] != 1) throw new AuthenticationException("Invalid QUIC confirmation");
-        Data = WebSocket.CreateFromStream(_stream, false, null, TimeSpan.FromSeconds(20));
+        Data = new WebSocketLink(WebSocket.CreateFromStream(_stream, false, null, TimeSpan.FromSeconds(20)));
     }
 
     private static async Task DisposeLateConnectionAsync(Task<QuicConnection> pending)
@@ -224,12 +224,12 @@ internal sealed class QuicPath : IAsyncDisposable
         ex.QuicError is QuicError.ConnectionTimeout or QuicError.ConnectionRefused
             or QuicError.ConnectionIdle;
 
-    private static async Task SendAsync(WebSocket ws, VeilCrypto crypto, byte[] plain, CancellationToken ct) =>
-        await ws.SendAsync(crypto.Seal(plain), WebSocketMessageType.Binary, true, ct);
+    private static async Task SendAsync(IFrameLink ws, VeilCrypto crypto, byte[] plain, CancellationToken ct) =>
+        await ws.SendAsync(crypto.Seal(plain), true, ct);
 
     // Relay owns the authorization lease even after upgrade. Only liveness bytes
     // cross WSS. Losing this session or its heartbeat stops the data pumps.
-    public static async Task WatchAsync(WebSocket control, CancellationTokenSource session)
+    public static async Task WatchAsync(IFrameLink control, CancellationTokenSource session)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
         var read = ReadAsync(control, stop.Token);
@@ -238,10 +238,10 @@ internal sealed class QuicPath : IAsyncDisposable
         session.Cancel();
         stop.Cancel();
         try { await Task.WhenAll(read, beat); }
-        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException) { }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ObjectDisposedException) { }
     }
 
-    private static async Task ReadAsync(WebSocket ws, CancellationToken ct)
+    private static async Task ReadAsync(IFrameLink ws, CancellationToken ct)
     {
         var buf = new byte[1];
         while (!ct.IsCancellationRequested)
@@ -249,21 +249,21 @@ internal sealed class QuicPath : IAsyncDisposable
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(35));
             var msg = await ws.ReceiveAsync(buf.AsMemory(), deadline.Token);
-            if (msg.MessageType != WebSocketMessageType.Binary || !msg.EndOfMessage || msg.Count != 1 || buf[0] != 0)
+            if (msg.Closed || !msg.EndOfMessage || msg.Count != 1 || buf[0] != 0)
                 return;
         }
     }
 
-    private static async Task BeatAsync(WebSocket ws, CancellationToken ct)
+    private static async Task BeatAsync(IFrameLink ws, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
         while (await timer.WaitForNextTickAsync(ct))
-            await ws.SendAsync(new byte[1], WebSocketMessageType.Binary, true, ct);
+            await ws.SendAsync(new byte[1], true, ct);
     }
 
     public async ValueTask DisposeAsync()
     {
-        Data?.Dispose();
+        if (Data != null) await Data.DisposeAsync();
         Data = null;
         var stream = _stream;
         var connection = _connection;

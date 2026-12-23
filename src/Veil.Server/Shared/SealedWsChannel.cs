@@ -7,18 +7,18 @@ namespace Veil.Core;
 #endif
 
 /// <summary>
-/// WebSocket framing helpers and thread-safe sealed-frame channel wrapper.
+/// Binary framing helpers and thread-safe sealed-frame channel wrapper.
 /// Holds a send lock across Seal() + SendAsync() so AES-GCM counters never reorder on control channels.
 /// </summary>
-internal sealed class SealedWsChannel : IDisposable
+internal sealed class SealedChannel : IDisposable
 {
-    private readonly WebSocket _ws;
+    private readonly IFrameLink _ws;
     private readonly VeilCrypto _crypto;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly byte[] _sealedRecvBuf;
     private bool _disposed;
 
-    public SealedWsChannel(WebSocket ws, VeilCrypto crypto, int maxPlaintextBytes = 64 * 1024)
+    public SealedChannel(IFrameLink ws, VeilCrypto crypto, int maxPlaintextBytes = 64 * 1024)
     {
         _ws = ws;
         _crypto = crypto;
@@ -34,7 +34,7 @@ internal sealed class SealedWsChannel : IDisposable
         try
         {
             var frame = _crypto.Seal(plaintext.Span);
-            await _ws.SendAsync(frame, WebSocketMessageType.Binary, endOfMessage: true, ct).ConfigureAwait(false);
+            await _ws.SendAsync(frame, endOfMessage: true, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -46,10 +46,10 @@ internal sealed class SealedWsChannel : IDisposable
     public async Task<int> ReceiveSealedAsync(byte[] plainDst, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var result = await WsFrameIo.ReceiveFullMessageAsync(_ws, _sealedRecvBuf, ct).ConfigureAwait(false);
-        if (result.MessageType == WebSocketMessageType.Close)
+        var result = await FrameIo.ReceiveFullMessageAsync(_ws, _sealedRecvBuf, ct).ConfigureAwait(false);
+        if (result.Closed)
             return -1;
-        if (result.MessageType != WebSocketMessageType.Binary || result.Count == 0)
+        if (result.Count == 0)
             return 0;
 
         return _crypto.Open(_sealedRecvBuf.AsSpan(0, result.Count), plainDst);
@@ -64,64 +64,37 @@ internal sealed class SealedWsChannel : IDisposable
     }
 }
 
-internal static class WsFrameIo
+internal static class FrameIo
 {
-    public static async Task<int> ReceiveBinaryMessageAsync(WebSocket ws, byte[] buffer, CancellationToken ct)
+    public static async Task<int> ReceiveBinaryMessageAsync(IFrameLink link, byte[] buffer, CancellationToken ct)
     {
-        var result = await ReceiveFullMessageAsync(ws, buffer, ct).ConfigureAwait(false);
-        if (result.MessageType == WebSocketMessageType.Close)
-            throw new WebSocketException("closed during handshake");
-        if (result.MessageType != WebSocketMessageType.Binary)
-            throw new InvalidOperationException("non-binary handshake frame");
-        return result.Count;
+        var part = await ReceiveFullMessageAsync(link, buffer, ct);
+        if (part.Closed) throw new EndOfStreamException("Closed during handshake");
+        return part.Count;
     }
 
-    public static async Task<WebSocketReceiveResult> ReceiveFullMessageAsync(
-        WebSocket ws, byte[] buffer, CancellationToken ct)
+    public static async ValueTask<FramePart> ReceiveFullMessageAsync(IFrameLink link, byte[] buffer, CancellationToken ct)
     {
         var offset = 0;
         while (true)
         {
-            if (offset >= buffer.Length)
-                throw new InvalidOperationException("WebSocket message exceeds buffer.");
-
-            var result = await ws.ReceiveAsync(
-                new ArraySegment<byte>(buffer, offset, buffer.Length - offset),
-                ct).ConfigureAwait(false);
-            offset += result.Count;
-
-            if (result.MessageType == WebSocketMessageType.Close)
-            {
-                return new WebSocketReceiveResult(
-                    offset,
-                    WebSocketMessageType.Close,
-                    endOfMessage: true,
-                    result.CloseStatus,
-                    result.CloseStatusDescription);
-            }
-
-            if (result.EndOfMessage)
-                return new WebSocketReceiveResult(offset, result.MessageType, endOfMessage: true);
+            if (offset >= buffer.Length) throw new IOException("Message exceeds buffer");
+            var part = await link.ReceiveAsync(buffer.AsMemory(offset), ct);
+            if (part.Closed) return FramePart.Eof;
+            offset += part.Count;
+            if (part.EndOfMessage) return new(offset, true);
         }
     }
 
-    public static async Task SafeCloseAsync(
-        WebSocket? ws,
-        WebSocketCloseStatus status,
-        string description,
-        CancellationToken ct)
+    public static async Task SafeCloseAsync(IFrameLink? link, LinkClose status, string reason, CancellationToken ct)
     {
-        if (ws is null || ws.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
-            return;
+        if (link == null) return;
         try
         {
-            using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            closeCts.CancelAfter(TimeSpan.FromSeconds(3));
-            await ws.CloseAsync(status, description, closeCts.Token).ConfigureAwait(false);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(3));
+            await link.CloseAsync(status, reason, deadline.Token);
         }
-        catch
-        {
-            try { ws.Abort(); } catch { /* ignore */ }
-        }
+        catch { try { link.Abort(); } catch { } }
     }
 }

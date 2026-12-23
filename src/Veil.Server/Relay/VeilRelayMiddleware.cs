@@ -72,16 +72,17 @@ public sealed class VeilRelayMiddleware
             return;
         }
 
-        var remoteIp = VeilMiddleware.GetClientIp(context);
-        var connId = ShortId();
-        WebSocket? ws = null;
-        var wsOwnedByHandler = false;
+        var socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+        await ServeAsync(new WebSocketLink(socket), VeilMiddleware.GetClientIp(context), context.RequestAborted);
+    }
 
+    internal async Task ServeAsync(IFrameLink ws, string remoteIp, CancellationToken ct)
+    {
+        var opts = _options.CurrentValue;
+        var connId = ShortId();
+        var wsOwnedByHandler = false;
         try
         {
-            ws = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
-            var ct = context.RequestAborted;
-
             // Phase 1: Ephemeral ECDH relay transport handshake (no secret on HTTP).
             VeilCrypto crypto;
             using (var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -90,8 +91,8 @@ public sealed class VeilRelayMiddleware
                 try
                 {
                     crypto = await VeilCrypto.ServerHandshakeAsync(
-                        (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
-                        (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                        (buf, c) => FrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                        (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                         token: string.Empty,
                         hkdfInfo: VeilCrypto.RelayHkdfInfo,
                         hsCts.Token).ConfigureAwait(false);
@@ -99,13 +100,13 @@ public sealed class VeilRelayMiddleware
                 catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or InvalidOperationException or CryptographicException)
                 {
                     _logger.LogDebug(ex, "[{Conn}] relay transport handshake failed from {Ip}", connId, remoteIp);
-                    await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.ProtocolError, "hs", CancellationToken.None)
+                    await FrameIo.SafeCloseAsync(ws, LinkClose.ProtocolError, "hs", CancellationToken.None)
                         .ConfigureAwait(false);
                     return;
                 }
             }
 
-            var channel = new SealedWsChannel(ws, crypto, maxPlaintextBytes: 64 * 1024);
+            var channel = new SealedChannel(ws, crypto, maxPlaintextBytes: 64 * 1024);
             byte[] firstPlain = new byte[64 * 1024];
             int firstLen;
 
@@ -120,7 +121,7 @@ public sealed class VeilRelayMiddleware
                 {
                     channel.Dispose();
                     _logger.LogDebug(ex, "[{Conn}] initial relay frame failed from {Ip}", connId, remoteIp);
-                    await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.PolicyViolation, "auth", CancellationToken.None)
+                    await FrameIo.SafeCloseAsync(ws, LinkClose.PolicyViolation, "auth", CancellationToken.None)
                         .ConfigureAwait(false);
                     return;
                 }
@@ -159,25 +160,25 @@ public sealed class VeilRelayMiddleware
                     await SendStatusSafeAsync(channel, RelayProtocol.StatusBadRequest, "unsupported operation", ct)
                         .ConfigureAwait(false);
                     channel.Dispose();
-                    await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.InvalidPayloadData, "bad op", CancellationToken.None)
+                    await FrameIo.SafeCloseAsync(ws, LinkClose.InvalidPayloadData, "bad op", CancellationToken.None)
                         .ConfigureAwait(false);
                     break;
             }
         }
         finally
         {
-            if (!wsOwnedByHandler && ws is not null)
+            if (!wsOwnedByHandler)
             {
-                await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None)
+                await FrameIo.SafeCloseAsync(ws, LinkClose.NormalClosure, "bye", CancellationToken.None)
                     .ConfigureAwait(false);
             }
-            ws?.Dispose();
+            await ws.DisposeAsync();
         }
     }
 
     private async Task HandleAgentControlAsync(
-        WebSocket ws,
-        SealedWsChannel channel,
+        IFrameLink ws,
+        SealedChannel channel,
         byte[] registerFrame,
         string connId,
         string remoteIp,
@@ -191,7 +192,7 @@ public sealed class VeilRelayMiddleware
         {
             await SendStatusSafeAsync(channel, RelayProtocol.StatusBadRequest, decodeErr ?? "bad register", requestAborted)
                 .ConfigureAwait(false);
-            await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.InvalidPayloadData, "bad register", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(ws, LinkClose.InvalidPayloadData, "bad register", CancellationToken.None)
                 .ConfigureAwait(false);
             return;
         }
@@ -203,7 +204,7 @@ public sealed class VeilRelayMiddleware
                 connId, req.Site, remoteIp, auth.FailReason);
             await SendStatusSafeAsync(channel, auth.FailStatus, auth.FailReason, requestAborted)
                 .ConfigureAwait(false);
-            await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.PolicyViolation, "auth", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(ws, LinkClose.PolicyViolation, "auth", CancellationToken.None)
                 .ConfigureAwait(false);
             return;
         }
@@ -241,7 +242,7 @@ public sealed class VeilRelayMiddleware
                 string.Join(", ", handle.AdvertisedTargets));
 
             var plainBuf = new byte[64 * 1024];
-            while (!agentCts.IsCancellationRequested && ws.State == WebSocketState.Open)
+            while (!agentCts.IsCancellationRequested && ws.IsOpen)
             {
                 using var readCts = CancellationTokenSource.CreateLinkedTokenSource(agentCts.Token);
                 var idle = _options.CurrentValue.AgentIdleTimeout;
@@ -291,15 +292,15 @@ public sealed class VeilRelayMiddleware
         finally
         {
             _registry.UnregisterAgent(siteId, connId);
-            await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(ws, LinkClose.NormalClosure, "bye", CancellationToken.None)
                 .ConfigureAwait(false);
             _logger.LogInformation("[{Conn}] agent offline site={Site} ip={Ip}", connId, siteId, remoteIp);
         }
     }
 
     private async Task HandleAgentAttachAsync(
-        WebSocket ws,
-        SealedWsChannel channel,
+        IFrameLink ws,
+        SealedChannel channel,
         byte[] attachFrame,
         string connId,
         string remoteIp,
@@ -311,7 +312,7 @@ public sealed class VeilRelayMiddleware
             await SendStatusSafeAsync(channel, RelayProtocol.StatusBadRequest, decodeErr ?? "bad attach", requestAborted)
                 .ConfigureAwait(false);
             channel.Dispose();
-            await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.InvalidPayloadData, "bad attach", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(ws, LinkClose.InvalidPayloadData, "bad attach", CancellationToken.None)
                 .ConfigureAwait(false);
             return;
         }
@@ -329,7 +330,7 @@ public sealed class VeilRelayMiddleware
                 connId, req.Sid, remoteIp, failReason);
             await SendStatusSafeAsync(channel, failStatus, failReason, requestAborted).ConfigureAwait(false);
             channel.Dispose();
-            await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.PolicyViolation, "attach", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(ws, LinkClose.PolicyViolation, "attach", CancellationToken.None)
                 .ConfigureAwait(false);
             return;
         }
@@ -339,8 +340,8 @@ public sealed class VeilRelayMiddleware
     }
 
     private async Task HandleClientConnectAsync(
-        WebSocket clientWs,
-        SealedWsChannel clientChannel,
+        IFrameLink clientWs,
+        SealedChannel clientChannel,
         byte[] connectFrame,
         string sid,
         string clientIp,
@@ -354,7 +355,7 @@ public sealed class VeilRelayMiddleware
             await SendStatusSafeAsync(clientChannel, RelayProtocol.StatusBadRequest, decodeErr ?? "bad connect", requestAborted)
                 .ConfigureAwait(false);
             clientChannel.Dispose();
-            await WsFrameIo.SafeCloseAsync(clientWs, WebSocketCloseStatus.InvalidPayloadData, "bad connect", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(clientWs, LinkClose.InvalidPayloadData, "bad connect", CancellationToken.None)
                 .ConfigureAwait(false);
             return;
         }
@@ -381,7 +382,7 @@ public sealed class VeilRelayMiddleware
             await SendStatusSafeAsync(clientChannel, auth.FailStatus, auth.FailReason, requestAborted)
                 .ConfigureAwait(false);
             clientChannel.Dispose();
-            await WsFrameIo.SafeCloseAsync(clientWs, WebSocketCloseStatus.PolicyViolation, "auth", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(clientWs, LinkClose.PolicyViolation, "auth", CancellationToken.None)
                 .ConfigureAwait(false);
             return;
         }
@@ -401,7 +402,7 @@ public sealed class VeilRelayMiddleware
                 $"site '{site.Id}' is offline",
                 requestAborted).ConfigureAwait(false);
             clientChannel.Dispose();
-            await WsFrameIo.SafeCloseAsync(clientWs, WebSocketCloseStatus.NormalClosure, "offline", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(clientWs, LinkClose.NormalClosure, "offline", CancellationToken.None)
                 .ConfigureAwait(false);
             return;
         }
@@ -417,7 +418,7 @@ public sealed class VeilRelayMiddleware
                 busyReason ?? "max sessions reached",
                 requestAborted).ConfigureAwait(false);
             clientChannel.Dispose();
-            await WsFrameIo.SafeCloseAsync(clientWs, WebSocketCloseStatus.PolicyViolation, "busy", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(clientWs, LinkClose.PolicyViolation, "busy", CancellationToken.None)
                 .ConfigureAwait(false);
             return;
         }
@@ -452,7 +453,7 @@ public sealed class VeilRelayMiddleware
                     $"site '{site.Id}' agent disconnected",
                     CancellationToken.None).ConfigureAwait(false);
                 clientChannel.Dispose();
-                await WsFrameIo.SafeCloseAsync(clientWs, WebSocketCloseStatus.NormalClosure, "offline", CancellationToken.None)
+                await FrameIo.SafeCloseAsync(clientWs, LinkClose.NormalClosure, "offline", CancellationToken.None)
                     .ConfigureAwait(false);
                 return;
             }
@@ -472,7 +473,7 @@ public sealed class VeilRelayMiddleware
                     "agent dial timeout",
                     CancellationToken.None).ConfigureAwait(false);
                 clientChannel.Dispose();
-                await WsFrameIo.SafeCloseAsync(clientWs, WebSocketCloseStatus.InternalServerError, "timeout", CancellationToken.None)
+                await FrameIo.SafeCloseAsync(clientWs, LinkClose.InternalServerError, "timeout", CancellationToken.None)
                     .ConfigureAwait(false);
                 return;
             }
@@ -489,7 +490,7 @@ public sealed class VeilRelayMiddleware
                 await SendStatusSafeAsync(clientChannel, outcome.FailStatus, outcome.FailMessage, CancellationToken.None)
                     .ConfigureAwait(false);
                 clientChannel.Dispose();
-                await WsFrameIo.SafeCloseAsync(clientWs, WebSocketCloseStatus.PolicyViolation, "rejected", CancellationToken.None)
+                await FrameIo.SafeCloseAsync(clientWs, LinkClose.PolicyViolation, "rejected", CancellationToken.None)
                     .ConfigureAwait(false);
                 return;
             }
@@ -516,7 +517,7 @@ public sealed class VeilRelayMiddleware
                 "[{Sid}] relay paired user={User} ip={Ip} site={Site} target={Target}",
                 sid, user.Name, clientIp, site.Id, target);
 
-            await SpliceWebSocketsAsync(clientWs, outcome.AgentWs!, session, opts, requestAborted)
+            await SpliceAsync(clientWs, outcome.AgentWs!, session, opts, requestAborted)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException)
@@ -532,7 +533,7 @@ public sealed class VeilRelayMiddleware
 
             if (hasAttachedAgent)
             {
-                await WsFrameIo.SafeCloseAsync(outcome.AgentWs, WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None)
+                await FrameIo.SafeCloseAsync(outcome.AgentWs, LinkClose.NormalClosure, "done", CancellationToken.None)
                     .ConfigureAwait(false);
                 outcome.Completed!.TrySetResult();
 
@@ -549,15 +550,15 @@ public sealed class VeilRelayMiddleware
                     dur);
             }
 
-            await WsFrameIo.SafeCloseAsync(clientWs, WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(clientWs, LinkClose.NormalClosure, "done", CancellationToken.None)
                 .ConfigureAwait(false);
             _registry.ExitSession(sid);
         }
     }
 
-    private async Task SpliceWebSocketsAsync(
-        WebSocket clientWs,
-        WebSocket agentWs,
+    private async Task SpliceAsync(
+        IFrameLink clientWs,
+        IFrameLink agentWs,
         ActiveSession session,
         VeilRelayOptions opts,
         CancellationToken requestAborted)
@@ -568,9 +569,9 @@ public sealed class VeilRelayMiddleware
 
         var bufSize = Math.Clamp(opts.BufferSize, 4096, 256 * 1024);
 
-        var c2a = PumpWsToWsAsync(clientWs, agentWs, bufSize, linked, opts.IdleTimeout,
+        var c2a = PumpFramesAsync(clientWs, agentWs, bufSize, linked, opts.IdleTimeout,
             n => Interlocked.Add(ref session.BytesClientToAgent, n));
-        var a2c = PumpWsToWsAsync(agentWs, clientWs, bufSize, linked, opts.IdleTimeout,
+        var a2c = PumpFramesAsync(agentWs, clientWs, bufSize, linked, opts.IdleTimeout,
             n => Interlocked.Add(ref session.BytesAgentToClient, n));
 
         await Task.WhenAny(c2a, a2c).ConfigureAwait(false);
@@ -578,9 +579,9 @@ public sealed class VeilRelayMiddleware
         await Task.WhenAll(IgnoreAsync(c2a), IgnoreAsync(a2c)).ConfigureAwait(false);
     }
 
-    private static async Task PumpWsToWsAsync(
-        WebSocket src,
-        WebSocket dst,
+    private static async Task PumpFramesAsync(
+        IFrameLink src,
+        IFrameLink dst,
         int bufSize,
         CancellationTokenSource sessionCts,
         TimeSpan idleTimeout,
@@ -591,13 +592,13 @@ public sealed class VeilRelayMiddleware
         try
         {
             while (!ct.IsCancellationRequested &&
-                   src.State == WebSocketState.Open &&
-                   dst.State == WebSocketState.Open)
+                   src.IsOpen &&
+                   dst.IsOpen)
             {
                 var result = await src.ReceiveAsync(new ArraySegment<byte>(buffer, 0, bufSize), ct)
                     .ConfigureAwait(false);
 
-                if (result.MessageType == WebSocketMessageType.Close)
+                if (result.Closed)
                     break;
 
                 if (idleTimeout > TimeSpan.Zero)
@@ -611,7 +612,6 @@ public sealed class VeilRelayMiddleware
 
                 await dst.SendAsync(
                     new ArraySegment<byte>(buffer, 0, result.Count),
-                    result.MessageType,
                     result.EndOfMessage,
                     ct).ConfigureAwait(false);
             }
@@ -627,7 +627,7 @@ public sealed class VeilRelayMiddleware
         }
     }
 
-    private static async Task SendStatusSafeAsync(SealedWsChannel channel, byte status, string msg, CancellationToken ct)
+    private static async Task SendStatusSafeAsync(SealedChannel channel, byte status, string msg, CancellationToken ct)
     {
         try
         {

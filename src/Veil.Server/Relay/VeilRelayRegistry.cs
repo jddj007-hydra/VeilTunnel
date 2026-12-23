@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -166,8 +165,8 @@ public sealed class VeilRelayRegistry : IDisposable
         string sessionId,
         ReadOnlySpan<byte> transcriptHash,
         string? proof,
-        WebSocket agentWs,
-        SealedWsChannel agentChannel)
+        IFrameLink agentWs,
+        SealedChannel agentChannel)
     {
         if (!_pending.TryGetValue(sessionId, out var pending))
             return (false, RelayProtocol.StatusTimeout, "unknown or expired session", null);
@@ -315,7 +314,7 @@ internal sealed class AgentControlHandle
     public IReadOnlyList<string> AdvertisedTargets { get; init; } = [];
     public DateTimeOffset ConnectedAt { get; init; } = DateTimeOffset.UtcNow;
     public DateTimeOffset LastSeenAt { get; set; } = DateTimeOffset.UtcNow;
-    public required SealedWsChannel Channel { get; init; }
+    public required SealedChannel Channel { get; init; }
     public required CancellationTokenSource Cts { get; init; }
 
     public Task SendDialAsync(RelayProtocol.RelayDialCommand cmd, CancellationToken ct)
@@ -357,13 +356,13 @@ internal sealed class PendingSession : IDisposable
 
 internal readonly record struct AttachOutcome(
     bool Ok,
-    WebSocket? AgentWs,
-    SealedWsChannel? AgentChannel,
+    IFrameLink? AgentWs,
+    SealedChannel? AgentChannel,
     TaskCompletionSource? Completed,
     byte FailStatus,
     string FailMessage)
 {
-    public static AttachOutcome Attached(WebSocket ws, SealedWsChannel ch, TaskCompletionSource done)
+    public static AttachOutcome Attached(IFrameLink ws, SealedChannel ch, TaskCompletionSource done)
         => new(true, ws, ch, done, RelayProtocol.StatusOk, string.Empty);
 
     public static AttachOutcome Rejected(byte status, string msg)
