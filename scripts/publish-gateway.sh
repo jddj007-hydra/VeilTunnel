@@ -2,12 +2,16 @@
 # Build one self-contained Client and one Agent. No system installation.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-rid=${1:?usage: publish-gateway.sh linux-arm64|linux-x64 [output directory]}
+rid=${1:?usage: publish-gateway.sh linux[-musl]-arm64|linux[-musl]-x64 [output directory]}
 case "$rid" in
-  linux-arm64) arch=arm64 ;;
-  linux-x64) arch=amd64 ;;
+  linux-arm64|linux-musl-arm64) arch=arm64; machine=aarch64 ;;
+  linux-x64|linux-musl-x64) arch=amd64; machine=x86_64 ;;
   *) echo "Unsupported RID: $rid" >&2; exit 2 ;;
 esac
+extra=()
+if [[ $rid == linux-musl-* ]]; then
+  extra+=(-p:InvariantGlobalization=true)
+fi
 out=${2:-"$root/artifacts/gateways"}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -21,7 +25,7 @@ for component in Agent Client; do
   path="$stage/$name"
   dotnet publish "$root/src/Veil.$component" -c Release -r "$rid" --self-contained true \
     -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true \
-    -p:DebugType=None -p:DebugSymbols=false -o "$path/bin"
+    "${extra[@]}" -p:DebugType=None -p:DebugSymbols=false -o "$path/bin"
   install -m 755 "$stage/veil-dgram" "$path/bin/veil-dgram"
   app=veil
   if [[ $role == agent ]]; then app=veil-agent; fi
@@ -29,6 +33,13 @@ for component in Agent Client; do
     if [[ $arch == arm64 ]]; then readelf -h "$bin" | grep 'Machine:.*AArch64'
     else readelf -h "$bin" | grep 'Machine:.*X86-64'; fi
   done
+  if [[ $rid == linux-musl-* ]]; then
+    for file in install.sh check.sh remove.sh veilnet.init; do
+      sed -e "s/@ROLE@/$role/g" -e "s/@MACHINE@/$machine/g" "$root/deploy/openwrt/$file" > "$path/$file"
+      chmod 755 "$path/$file"
+    done
+    readelf -l "$path/bin/$app" | grep "ld-musl-$machine.so.1"
+  fi
   cp "$root/docs/veilnet.md" "$path/"
   (cd "$path"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >SHA256SUMS)
   tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
