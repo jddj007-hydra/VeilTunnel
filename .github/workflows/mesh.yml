@@ -1,9 +1,9 @@
 name: Mesh Linux
 on:
   push:
-    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport]
+    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch]
   pull_request:
-    branches: [main, feat/mesh-wireguard-direct]
+    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport]
 permissions:
   contents: read
 jobs:
