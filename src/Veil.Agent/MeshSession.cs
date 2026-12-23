@@ -48,17 +48,23 @@ internal sealed class MeshSession(MeshOptions options, ILogger log)
     private async Task MonitorAsync(MeshLink link, int index, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        var health = new LinkHealth();
         bool? previous = null;
+        bool? lastDirect = null;
         while (await timer.WaitForNextTickAsync(ct))
         {
             bool reachable = false;
+            long expires = 0;
             try
             {
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 var candidate = _leases.SingleOrDefault(c => c.Key == link.PublicKey);
                 if (candidate != null && candidate.Expires > now && candidate.Expires <= now + 20 &&
                     WireGuard.ParseEndpoint(candidate.Endpoint) is { } endpoint)
+                {
+                    expires = candidate.Expires;
                     reachable = await ProbeAsync(link, endpoint, ct);
+                }
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
             {
@@ -67,6 +73,10 @@ internal sealed class MeshSession(MeshOptions options, ILogger log)
             if (previous != reachable)
                 log.LogInformation("Mesh link {Index} reachable={Reachable}", index, reachable);
             previous = reachable;
+            var direct = health.Observe(expires > DateTimeOffset.UtcNow.ToUnixTimeSeconds(), reachable);
+            if (direct != lastDirect)
+                log.LogInformation("Mesh link {Index} directReady={Direct}", index, direct);
+            lastDirect = direct;
         }
     }
 

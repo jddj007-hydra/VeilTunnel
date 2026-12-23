@@ -37,4 +37,23 @@ public class MeshTests
         Assert.Null(WireGuard.ParseEndpoint("127.0.0.1:123"));
         Assert.Null(WireGuard.ParseEndpoint("192.0.2.1:0"));
     }
+
+    [Fact]
+    public void DampFlapsButWithdrawWithoutWaitingForFailuresOnExpiry()
+    {
+        var link = new LinkHealth();
+        Assert.False(link.Observe(true, true));
+        Assert.False(link.Observe(true, false));
+        Assert.False(link.Observe(true, true));
+        Assert.False(link.Observe(true, true));
+        Assert.True(link.Observe(true, true));
+        Assert.True(link.Observe(true, false));
+        Assert.True(link.Observe(true, true));
+        Assert.True(link.Observe(true, false));
+        Assert.False(link.Observe(true, false));
+        for (int i = 0; i < 3; i++) link.Observe(true, true);
+        Assert.True(link.Direct);
+        Assert.False(link.Observe(false, true));
+        Assert.False(link.Observe(true, true));
+    }
 }
