@@ -28,7 +28,8 @@ jobs:
           dotnet test Veil.sln -c Release
       - run: |
           dotnet publish src/Veil.Relay -c Release -o /tmp/veil-relay
+          dotnet publish src/Veil.Client -c Release -o /tmp/veil-client
           dotnet publish src/Veil.Agent -c Release -o /tmp/veil-agent
           sudo apt-get update -qq
           sudo apt-get install -y wireguard-tools iproute2 iptables iputils-ping
-          sudo bash scripts/mesh-lab.sh "$(command -v dotnet)" /tmp/veil-relay /tmp/veil-agent
+          sudo bash scripts/mesh-lab.sh "$(command -v dotnet)" /tmp/veil-relay /tmp/veil-agent /tmp/veil-client "$RUNNER_TEMP/native/usr/lib/x86_64-linux-gnu"

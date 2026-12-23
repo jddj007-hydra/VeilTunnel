@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Net.Quic;
 using System.Net.WebSockets;
 using System.Security.Authentication;
@@ -21,7 +22,7 @@ internal sealed class QuicPath : IAsyncDisposable
     internal const byte OfferType = 0x41;
     private const byte SelectType = 0x42;
     private const int AttemptMs = 1500;
-    private sealed record Offer(int Port, byte[] Pin, byte[] Ticket);
+    private sealed record Offer(string Address, int Port, byte[] Pin, byte[] Ticket);
 
     private QuicConnection? _connection;
     private QuicStream? _stream;
@@ -67,7 +68,7 @@ internal sealed class QuicPath : IAsyncDisposable
         }
 
         await using var ownedListener = listener;
-        var offer = new Offer(listener.LocalEndPoint.Port, cert.GetCertHash(HashAlgorithmName.SHA256),
+        var offer = new Offer(bindAddress, listener.LocalEndPoint.Port, cert.GetCertHash(HashAlgorithmName.SHA256),
             RandomNumberGenerator.GetBytes(32));
         Negotiated = true;
         using var decision = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -85,7 +86,7 @@ internal sealed class QuicPath : IAsyncDisposable
             catch (OperationCanceledException) when (!decision.IsCancellationRequested) { }
             catch (QuicException ex) when (IsNetworkFailure(ex)) { }
             var length = await readChoice;
-            var plain = new byte[2];
+            var plain = new byte[128];
             if (crypto.Open(choice.AsSpan(0, length), plain) != 2 || plain[0] != SelectType || plain[1] > 1)
                 throw new AuthenticationException("Invalid transport choice");
             if (plain[1] == 0)
@@ -121,6 +122,15 @@ internal sealed class QuicPath : IAsyncDisposable
             || offer is not { Port: >= 1024 and <= 65535, Pin.Length: 32, Ticket.Length: 32 })
             throw new AuthenticationException("Invalid QUIC offer");
 
+        // A different listener on the configured host may own the same ephemeral
+        // port. Never dial an address learned from WSS, or try another host.
+        if (!IPAddress.TryParse(offer.Address, out var bound) || !bound.Equals(IPAddress.Parse(address)))
+        {
+            CryptographicOperations.ZeroMemory(offer.Ticket);
+            await SendAsync(control, crypto, new byte[] { SelectType, 0 }, ct);
+            return;
+        }
+
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
         attempt.CancelAfter(AttemptMs);
         try
@@ -148,6 +158,8 @@ internal sealed class QuicPath : IAsyncDisposable
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && attempt.IsCancellationRequested) { }
         catch (QuicException ex) when (IsNetworkFailure(ex)) { }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.HostUnreachable or
+            SocketError.NetworkUnreachable or SocketError.ConnectionRefused or SocketError.TimedOut) { }
         finally { CryptographicOperations.ZeroMemory(offer.Ticket); }
 
         ct.ThrowIfCancellationRequested();
@@ -200,10 +212,18 @@ internal sealed class QuicPath : IAsyncDisposable
     {
         Data?.Dispose();
         Data = null;
-        if (_stream != null) await _stream.DisposeAsync();
+        var stream = _stream;
+        var connection = _connection;
         _stream = null;
-        if (_connection != null) await _connection.DisposeAsync();
         _connection = null;
+        try
+        {
+            if (stream != null) await stream.DisposeAsync();
+        }
+        finally
+        {
+            if (connection != null) await connection.DisposeAsync();
+        }
     }
 }
 #pragma warning restore CA2252, CA1416
