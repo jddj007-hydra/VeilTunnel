@@ -5,6 +5,8 @@ umask 077
 dotnet=$1
 relay=$2
 agent=$3
+client=${4:-}
+native=${5:-}
 tmp=$(mktemp -d)
 ns="veil-$$"
 created=()
@@ -85,7 +87,7 @@ for i in 1 2; do
   run "$i" ping -nqc 1 -W 3 10.221.0.254
   cat > "$tmp/site$i.json" <<JSON
 {"VeilAgent":{"SiteId":"site$i","Token":"lab-$i","RelayUrl":"wss://203.0.113.1:8443/api/v1/stream",
- "AllowedTargets":["127.0.0.1:22"],"Mesh":{"Interface":"mesh","FallbackInterface":"wg0","Links":[{"PublicKey":"$(pub "$j")","Probe":"10.221.0.$j","Subnet":"10.60.$j.0/24"}]}}}
+ "E2eToken":"lab-end-to-end","QuicListenAddress":"10.221.0.$i","AllowedTargets":["127.0.0.1:12222"],"Mesh":{"Interface":"mesh","FallbackInterface":"wg0","Links":[{"PublicKey":"$(pub "$j")","Probe":"10.221.0.$j","Subnet":"10.60.$j.0/24"}]}}}
 JSON
 done
 
@@ -107,12 +109,12 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/key" -out "$tmp/cert" -d
   -subj /CN=203.0.113.1 -addext subjectAltName=IP:203.0.113.1 2>/dev/null
 cat > "$tmp/hub.json" <<JSON
 {"Kestrel":{"Endpoints":{"Https":{"Url":"https://203.0.113.1:8443","Certificate":{"Path":"$tmp/cert","KeyPath":"$tmp/key"}}}},
- "VeilRelay":{"Sites":[{"Id":"site1","Token":"lab-1","WgPublicKey":"$(pub 1)"},
+ "VeilRelay":{"Users":[{"Name":"tester","Token":"lab-test","AllowedSites":["site2"],"AllowedTargets":["127.0.0.1:12222"]}],"Sites":[{"Id":"site1","Token":"lab-1","WgPublicKey":"$(pub 1)"},
  {"Id":"site2","Token":"lab-2","WgPublicKey":"$(pub 2)"}],"Mesh":{"Interface":"mesh","Pairs":[{"A":"site1","B":"site2"}]}}}
 JSON
 run h "$dotnet" "$relay/veil-relay.dll" --config "$tmp/hub.json" > "$tmp/hub.log" 2>&1 &
 start_agent() {
-  run "$1" env Logging__LogLevel__Default=Debug SSL_CERT_FILE="$tmp/cert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/site$1.json" >> "$tmp/$1.log" 2>&1 &
+  run "$1" env LD_LIBRARY_PATH="$native" Logging__LogLevel__Default=Debug SSL_CERT_FILE="$tmp/cert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/site$1.json" >> "$tmp/$1.log" 2>&1 &
 }
 start_agent 1
 start_agent 2
@@ -138,6 +140,30 @@ check_lans
 run h iptables -D FORWARD -i wg0 -j DROP
 echo "Both LANs selected direct routes with hub WG forwarding blocked"
 
+# Use the actual packaged client. WSS stays up, first with a QUIC-capable WG
+# path and then with only QUIC dropped inside the tunnel (ICMP probes stay up).
+if [[ -n "$client" ]]; then
+  run 2 python3 -m http.server 12222 --bind 127.0.0.1 --directory "$client" >"$tmp/echo.log" 2>&1 &
+  cat > "$tmp/client.json" <<JSON
+{"nodes":{"test":{"server":"wss://203.0.113.1:8443/api/v1/stream","user":"tester",
+"site":"site2","token":"lab-test","e2eToken":"lab-end-to-end","quicAddress":"10.221.0.2",
+"local":"127.0.0.1:15555","remote":"127.0.0.1:12222","reconnect":false}}}
+JSON
+  run 1 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/cert" "$dotnet" "$client/veil.dll" --config "$tmp/client.json" test >"$tmp/client.log" 2>&1 &
+  wait_for grep -q 'listening on' "$tmp/client.log"
+  get_file() {
+    run 1 curl --noproxy '*' -fsS --max-time 12 http://127.0.0.1:15555/veil.dll > "$tmp/received"
+    cmp "$client/veil.dll" "$tmp/received"
+  }
+  get_file
+  grep -q 'QUIC direct (e2e)' "$tmp/client.log"
+  run 2 iptables -I INPUT -i mesh -p udp -j DROP
+  get_file
+  grep -q 'using the paired WSS tunnel' "$tmp/client.log"
+  run 2 iptables -D INPUT -i mesh -p udp -j DROP
+  echo "Verified WSS authorization, QUIC over direct WG, and WSS fallback on UDP loss"
+fi
+
 # Remove just the peer path. The control channel and the hub WG peer stay up.
 run h iptables -I FORWARD -p udp --dport 51900 -j DROP
 wait_for path_is wg0
@@ -149,9 +175,9 @@ check_lans
 
 # Simulate a systemd ExecStopPost on a killed agent, then restart it.
 agent_pid=$(ip netns pids "$ns-1" | while read -r pid; do
-  if [[ $(cat "/proc/$pid/comm") == dotnet ]]; then echo "$pid"; fi
+  if grep -zFxq -- "$agent/veil-agent.dll" "/proc/$pid/cmdline"; then echo "$pid"; fi
 done)
-[[ "$agent_pid" =~ ^[0-9]+$ ]]
+[[ "$agent_pid" =~ ^[0-9]+$ ]] || { echo "Expected one lab agent in site 1" >&2; exit 1; }
 kill -KILL "$agent_pid"
 run 1 ip -4 route del 10.60.2.0/24 dev mesh metric 42 proto 242
 run 1 ip route get 10.60.2.2 from 10.60.1.2 iif inside | grep -q 'dev wg0 '
@@ -162,7 +188,7 @@ echo "Verified cleanup hook and recovery after SIGKILL"
 
 # Control loss must revoke only the preferred routes.
 for pid in $(ip netns pids "$ns-h"); do
-  if [[ $(cat "/proc/$pid/comm") == dotnet ]]; then kill "$pid"; fi
+  if grep -zFxq -- "$relay/veil-relay.dll" "/proc/$pid/cmdline"; then kill "$pid"; fi
 done
 wait_for path_is wg0
 check_lans
