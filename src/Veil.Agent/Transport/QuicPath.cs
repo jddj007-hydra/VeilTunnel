@@ -171,13 +171,14 @@ internal sealed class QuicPath : IAsyncDisposable
         finally { CryptographicOperations.ZeroMemory(offer.Ticket); }
 
         ct.ThrowIfCancellationRequested();
-        if (Data == null) await DisposeAsync();
+        // Commit WSS before waiting on native QUIC teardown.
         await SendAsync(control, crypto, new byte[] { SelectType, Data == null ? (byte)0 : (byte)1 }, ct);
+        if (Data == null) await DisposeAsync();
     }
 
     private async Task ConnectAsync(IPEndPoint remote, Offer offer, CancellationToken ct)
     {
-        _connection = await QuicConnection.ConnectAsync(new QuicClientConnectionOptions
+        var pending = QuicConnection.ConnectAsync(new QuicClientConnectionOptions
         {
             RemoteEndPoint = remote,
             DefaultCloseErrorCode = 0, DefaultStreamErrorCode = 1,
@@ -190,13 +191,33 @@ internal sealed class QuicPath : IAsyncDisposable
                     certificate != null && CryptographicOperations.FixedTimeEquals(
                         certificate.GetCertHash(HashAlgorithmName.SHA256), offer.Pin)
             }
-        }, ct);
+        }, ct).AsTask();
+        // MsQuic may still be draining a blackholed handshake after cancellation.
+        // Bound the caller's wait independently of native shutdown. A late result
+        // is never permitted to open a stream or send a session ticket.
+        try { _connection = await pending.WaitAsync(ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _ = DisposeLateConnectionAsync(pending);
+            throw;
+        }
         _stream = await _connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, ct);
         await _stream.WriteAsync(offer.Ticket, ct);
         var ready = new byte[1];
         await _stream.ReadExactlyAsync(ready, ct);
         if (ready[0] != 1) throw new AuthenticationException("Invalid QUIC confirmation");
         Data = WebSocket.CreateFromStream(_stream, false, null, TimeSpan.FromSeconds(20));
+    }
+
+    private static async Task DisposeLateConnectionAsync(Task<QuicConnection> pending)
+    {
+        try
+        {
+            var late = await pending;
+            await late.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or QuicException or
+            SocketException or AuthenticationException or ObjectDisposedException) { }
     }
 
     private static bool IsNetworkFailure(QuicException ex) =>
