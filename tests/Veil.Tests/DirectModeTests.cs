@@ -102,6 +102,8 @@ internal sealed class TcpEchoServer : IDisposable
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private Task? _acceptLoop;
 
+    private int _accepted;
+    public int Accepted => Volatile.Read(ref _accepted);
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
     public int Start(CancellationToken ct)
@@ -118,6 +120,7 @@ internal sealed class TcpEchoServer : IDisposable
             while (!ct.IsCancellationRequested)
             {
                 var client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                Interlocked.Increment(ref _accepted);
                 _ = Task.Run(() => EchoClientAsync(client, ct), CancellationToken.None);
             }
         }

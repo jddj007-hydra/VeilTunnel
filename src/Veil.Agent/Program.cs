@@ -48,7 +48,7 @@ for (var i = 0; i < args.Length; i++)
 Veil.Agent — Mode D customer-side reverse tunnel agent
 
 Runs as an independent Windows Service, Linux systemd service, or console app.
-Dials outbound to Veil.Relay over wss:// (no public IP required on this host).
+Dials outbound to Veil.Relay over ws://, wss://, tcp://, tls:// or quic:// (no public IP required on this host).
 
 Usage:
   veil-agent wg-status wg0  (Linux, read-only)

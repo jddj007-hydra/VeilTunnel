@@ -18,14 +18,22 @@ public class StunTests
 
     internal static UdpClient Local() => new(new IPEndPoint(IPAddress.Loopback, 0));
 
-    internal static async Task ReflectAsync(UdpClient stun, CancellationToken ct)
+    internal static async Task ReflectAsync(UdpClient stun, CancellationToken ct, bool changePort = false)
     {
         var packet = await stun.ReceiveAsync(ct);
         var reply = packet.Buffer.Concat(new byte[] { 0, 32, 0, 8, 0, 1, 0, 0, 127, 0, 0, 1 }).ToArray();
         reply[0] = 1;
         reply[3] = 12;
-        reply[26] = (byte)(packet.RemoteEndPoint.Port >> 8);
-        reply[27] = (byte)packet.RemoteEndPoint.Port;
+        var port = packet.RemoteEndPoint.Port;
+        if (changePort)
+        {
+            // Windows can allocate adjacent UDP ports. A simulated mapping equal to
+            // the reflector itself is deliberately rejected by the production check.
+            var reflectorPort = ((IPEndPoint)stun.Client.LocalEndPoint!).Port;
+            port = Enumerable.Range(20000, 3).First(p => p != port && p != reflectorPort);
+        }
+        reply[26] = (byte)(port >> 8);
+        reply[27] = (byte)port;
         for (var i = 0; i < 6; i++) reply[26 + i] ^= reply[i < 2 ? 4 + i : 2 + i];
         await stun.SendAsync(reply, packet.RemoteEndPoint, ct);
     }

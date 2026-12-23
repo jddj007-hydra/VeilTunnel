@@ -59,7 +59,8 @@ internal static class VeilRelayAuth
         if (string.IsNullOrWhiteSpace(siteId))
             return new(null, null, string.Empty, RelayProtocol.StatusBadRequest, "missing site id");
 
-        if (!TargetMatcher.TryParseEndpoint(target, out var host, out var port))
+        if (!TargetMatcher.TryParseEndpoint(target, out var host, out var port) ||
+            (TargetMatcher.IsUdp(target) && !TargetMatcher.TryUdp(target, out _)))
             return new(null, null, string.Empty, RelayProtocol.StatusBadRequest, "invalid target");
 
         var trimmedUser = userName?.Trim() ?? string.Empty;
@@ -115,14 +116,14 @@ internal static class VeilRelayAuth
         if (site is null || !site.Enabled)
             return new(null, null, string.Empty, RelayProtocol.StatusForbidden, $"site '{trimmedSite}' is not available");
 
-        if (!TargetMatcher.IsAllowed(host, port, matchedUser.AllowedTargets, allowWildcardStar: true))
+        if (!TargetMatcher.IsAllowed(trimmedTarget, matchedUser.AllowedTargets, allowWildcardStar: true))
             return new(null, null, string.Empty, RelayProtocol.StatusForbidden, $"target '{trimmedTarget}' not allowed for user");
 
         if (site.AllowedTargets is { Count: > 0 } &&
-            !TargetMatcher.IsAllowed(host, port, site.AllowedTargets, allowWildcardStar: true))
+            !TargetMatcher.IsAllowed(trimmedTarget, site.AllowedTargets, allowWildcardStar: true))
             return new(null, null, string.Empty, RelayProtocol.StatusForbidden, $"target '{trimmedTarget}' not allowed for site");
 
-        return new(matchedUser, site, TargetMatcher.FormatEndpoint(host, port), RelayProtocol.StatusOk, string.Empty);
+        return new(matchedUser, site, TargetMatcher.IsUdp(trimmedTarget) ? trimmedTarget : TargetMatcher.FormatEndpoint(host, port), RelayProtocol.StatusOk, string.Empty);
     }
 
     public static bool IsSiteAllowed(string siteId, IEnumerable<string>? allowedSites)
