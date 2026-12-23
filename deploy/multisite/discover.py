@@ -34,6 +34,7 @@ def fetch(entry):
         conn.request("GET", endpoint.path or "/admin/sites", headers={"Authorization": "Bearer " + token})
         response = conn.getresponse()
         if response.status != 200:
+            response.close()
             raise ValueError("unexpected HTTP status")
         raw = response.read(1048577)
         if len(raw) > 1048576:

@@ -71,7 +71,7 @@ jobs:
         env:
           SOAK_SECONDS: ${{ inputs.seconds || 300 }}
         run: |
-          python3 deploy/multisite/test_init.py
+          python3 -B -m unittest discover -s deploy/multisite -p 'test_*.py'
           dotnet publish src/Veil.Relay -c Release -o /tmp/veil-relay
           dotnet publish src/Veil.Agent -c Release -o /tmp/veil-agent
           dotnet publish src/Veil.Client -c Release -o /tmp/veil-client

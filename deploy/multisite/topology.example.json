@@ -1,0 +1,29 @@
+{
+  "relays": [
+    "tls://one.example.com:8445",
+    "tls://two.example.com:8445"
+  ],
+  "stun": "192.0.2.10",
+  "sites": {
+    "home": [],
+    "office": [],
+    "lab": []
+  },
+  "links": [
+    {
+      "id": 1,
+      "client": "home",
+      "agent": "office"
+    },
+    {
+      "id": 2,
+      "client": "home",
+      "agent": "lab"
+    },
+    {
+      "id": 3,
+      "client": "office",
+      "agent": "lab"
+    }
+  ]
+}

@@ -59,7 +59,8 @@ wait_for grep -q 'Now listening' "$tmp/relay.log"
 agent=("$tmp/veilnet-agent-$rid/bin/veil-agent" --config "$tmp/agent.json")
 client=("$tmp/veilnet-client-$rid/bin/veil" --config "$tmp/client.json" gateway)
 if [[ -n $root ]]; then
-  python3 deploy/multisite/init.py "$tmp/mesh" --primary tls://relay1.invalid:8445 --secondary tls://relay2.invalid:8445 --stun 198.51.100.10
+  sed 's/192.0.2.10/198.51.100.10/g' deploy/multisite/topology.example.json >"$tmp/site-plan.json"
+  python3 -B deploy/multisite/manage.py "$tmp/site-plan.json" "$tmp/mesh"
   ow=(chroot "$root" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DOTNET_EnableDiagnostics=0)
   for role in agent client; do
     name="veilnet-$role-$rid"
