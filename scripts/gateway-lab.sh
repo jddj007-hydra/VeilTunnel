@@ -52,7 +52,7 @@ JSON
 cat > "$tmp/client.json" <<'JSON'
 {"nodes":{"gateway":{"site":"arm","user":"lab","token":"lab-client","server":"tcp://172.28.91.1:18489",
 "remote":"net://lab","e2eToken":"test-private-key","quicAddress":"172.28.91.1","connectionMode":"direct-only",
-"reconnect":false,"veilNet":{"address":"10.87.0.2","peer":"10.87.0.1","datagrams":true}}}}
+"reconnect":true,"reconnectDelay":1,"veilNet":{"address":"10.87.0.2","peer":"10.87.0.1","datagrams":true}}}}
 JSON
 run a "$dotnet" "$relay/veil-relay.dll" --config "$tmp/relay.json" --urls http://127.0.0.1:18090 >"$tmp/relay.log" 2>&1 &
 wait_for grep -q 'Now listening' "$tmp/relay.log"
