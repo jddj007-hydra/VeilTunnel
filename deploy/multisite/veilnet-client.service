@@ -1,0 +1,33 @@
+[Unit]
+Description=VeilNet multisite client
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/dev/net/tun
+
+[Service]
+Type=simple
+ExecStart=/opt/veilnet-client/bin/veil --config /etc/veilnet/client.json up
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=mixed
+UMask=0077
+RuntimeDirectory=veilnet-client
+RuntimeDirectoryMode=0700
+WorkingDirectory=/run/veilnet-client
+Environment=XDG_STATE_HOME=/run/veilnet-client
+Environment=DOTNET_EnableDiagnostics=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
