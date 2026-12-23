@@ -30,7 +30,7 @@ sha256sum -c "$name.tar.gz.sha256" &&
 ## 两端配置
 
 1. 按 [Relay 传输配置](relay-transports.md) 开启 Native.Tls 并配置可信证书。将 [双站点示例](veilnet.md) 的用户和站点合并到现有 VeilRelay 中。仓库另有 `samples/veilnet.relay.example.json`。保留原有账号、监听和授权。Relay 用户、站点及 Agent 都要显式允许同一个 `net://office`。
-2. 从各自包内的 client.example.json 或 agent.example.json 复制配置。包内 Client 节点名固定为 `gateway`，站点名是 `office`。OpenWrt 服务按 `nodes.gateway` 和 `VeilAgent` 的示例大小写读取。替换 relay.example.com 和 192.0.2.10:3478，使用两端可达的 TLS Relay 和可信 IPv4 STUN 服务。
+2. 从各自包内的 client.example.json 或 agent.example.json 复制配置。包内示例使用 Client 节点名 `gateway` 和站点名 `office`。OpenWrt 服务也支持[多站点配置](operations.md)，Client 以 up 启动全部启用节点。替换 relay.example.com 和 192.0.2.10:3478，使用两端可达的 TLS Relay 和可信 IPv4 STUN 服务。
 3. 分别生成独立的高强度随机用户、站点和端到端令牌。用户令牌仅给 Client 和 Relay，站点令牌仅给 Agent 和 Relay，端到端令牌只给 Client 和 Agent。限制文件权限，不把真实配置提交到仓库。
 4. 首次将双方本地和远端子网数组都改为 `[]`，保留互为镜像的 10.88.0.1 和 10.88.0.2，MTU 均为 1120。先启动 Agent，再启动 Client。
 
