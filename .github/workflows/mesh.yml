@@ -17,6 +17,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: tools/veil-dgram/go.sum
       - name: Test real QUIC data paths and WSS fallback
         env:
           VEIL_REQUIRE_QUIC: "1"
@@ -26,12 +30,18 @@ jobs:
           dpkg-deb -x "$RUNNER_TEMP/quic.deb" "$RUNNER_TEMP/native"
           export LD_LIBRARY_PATH="$RUNNER_TEMP/native/usr/lib/x86_64-linux-gnu"
           export VEIL_BENCHMARK="$RUNNER_TEMP/transport.log"
+          export VEIL_REQUIRE_DGRAM=1
+          mkdir -p tests/Veil.Tests/bin/Release/net8.0
+          (cd tools/veil-dgram && go build -mod=readonly -o /tmp/veil-dgram .)
+          cp /tmp/veil-dgram tests/Veil.Tests/bin/Release/net8.0/
           dotnet test Veil.sln -c Release
           cat "$VEIL_BENCHMARK"
       - run: |
           dotnet publish src/Veil.Relay -c Release -o /tmp/veil-relay
           dotnet publish src/Veil.Client -c Release -o /tmp/veil-client
           dotnet publish src/Veil.Agent -c Release -o /tmp/veil-agent
+          cp /tmp/veil-dgram /tmp/veil-agent/
+          cp /tmp/veil-dgram /tmp/veil-client/
           sudo apt-get update -qq
           sudo apt-get install -y wireguard-tools iproute2 iptables iputils-ping
           sudo bash scripts/mesh-lab.sh "$(command -v dotnet)" /tmp/veil-relay /tmp/veil-agent /tmp/veil-client "$RUNNER_TEMP/native/usr/lib/x86_64-linux-gnu"
@@ -46,6 +56,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: tools/veil-dgram/go.sum
       - name: Exercise Wintun on the disposable Windows runner
         shell: pwsh
         run: |
@@ -62,6 +76,9 @@ jobs:
         env:
           VEIL_REQUIRE_QUIC: "1"
         run: |
+          $env:VEIL_REQUIRE_DGRAM = '1'
+          go build -C tools/veil-dgram -mod=readonly -o ../../tests/Veil.Tests/bin/Release/net8.0/veil-dgram.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VEIL_BENCHMARK = Join-Path $env:RUNNER_TEMP "transport.log"
           dotnet test Veil.sln -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

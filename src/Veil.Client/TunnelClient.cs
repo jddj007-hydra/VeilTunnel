@@ -374,9 +374,11 @@ internal sealed partial class TunnelClient
             var tryDirect = path != null && _opt.IsRelayMode &&
                 (probe || (_network != null && _opt.Mode == RouteMode.Auto) || _routes.TryDirect(System.Diagnostics.Stopwatch.GetElapsedTime(started)));
             var candidate = tryDirect ? _routes.Current : null;
+            bool datagrams = path != null && _network != null && _opt.VeilNet!.Datagrams && QuicDatagramLink.Available;
+            if (path != null) path.UseDatagrams = datagrams;
             var requestDirect = candidate == "ipv6"
-                ? QuicPath.Supported && RelayPolicy.CanCoordinate(_opt.Server, e2eToken, _opt.Insecure)
-                : candidate != null && QuicPath.CanAttempt(candidate, e2eToken, _opt.Server, _opt.Insecure);
+                ? (datagrams || QuicPath.Supported) && RelayPolicy.CanCoordinate(_opt.Server, e2eToken, _opt.Insecure)
+                : candidate != null && QuicPath.CanAttempt(candidate, e2eToken, _opt.Server, _opt.Insecure, datagrams);
             var mapped = candidate == "stun"
                 ? await path!.DiscoverAsync(_opt.QuicStun, e2eToken, _opt.Server, _opt.Insecure, ct)
                 : null;
@@ -392,7 +394,7 @@ internal sealed partial class TunnelClient
                 return EstablishResult.Fail("direct-only requires a viable QUIC candidate", permanent: true);
             }
             var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect, mapped, strict, probe,
-                requestDirect ? candidate : null, _network?.Contract, _network != null && _opt.VeilNet!.Datagrams));
+                requestDirect ? candidate : null, _network?.Contract, datagrams));
             await ws.SendAsync(sealedOpen, true, ct).ConfigureAwait(false);
 
             var plainBuf = new byte[4096];

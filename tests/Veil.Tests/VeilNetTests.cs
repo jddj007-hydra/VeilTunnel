@@ -75,6 +75,34 @@ public class VeilNetTests
     }
 
     [Fact]
+    public async Task NativeDatagramsPreservePacketBoundaries()
+    {
+        if (Environment.GetEnvironmentVariable("VEIL_REQUIRE_DGRAM") != "1" && !QuicDatagramLink.Available) return;
+        Assert.True(QuicDatagramLink.Available);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        var ip = System.Net.IPAddress.Loopback;
+        var ticket = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        await using var server = new QuicDatagramLink(true, new(ip, 0));
+        var (port, pin) = await server.ListenAsync(ticket, ct);
+        await using var client = new QuicDatagramLink(false, new(ip, port));
+        await Task.WhenAll(server.ConfirmAsync(null, null, ct), client.ConfirmAsync(ticket, pin, ct));
+        using var abort = ct.Register(() => { server.Abort(); client.Abort(); });
+        foreach (int length in new[] { 20, 1120, 1150 })
+        {
+            var data = System.Security.Cryptography.RandomNumberGenerator.GetBytes(length);
+            await client.SendAsync(data, true, ct);
+            var packet = new byte[length];
+            Assert.Equal(length, (await server.ReceiveAsync(packet, ct)).Count);
+            Assert.Equal(data, packet);
+            await server.SendAsync(packet, true, ct);
+            Assert.Equal(length, (await client.ReceiveAsync(packet, ct)).Count);
+            Assert.Equal(data, packet);
+        }
+        await Assert.ThrowsAsync<IOException>(() => client.SendAsync(new byte[1151], true, ct).AsTask());
+    }
+
+    [Fact]
     public async Task WindowsDriverLifecycleWhenRequested()
     {
         if (Environment.GetEnvironmentVariable("VEIL_TEST_WINTUN") != "1") return;

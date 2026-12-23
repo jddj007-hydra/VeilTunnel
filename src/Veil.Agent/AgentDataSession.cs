@@ -168,6 +168,7 @@ internal sealed class AgentDataSession
 
                 // Negotiate only inside the authorized E2E session. Exactly one target dial follows.
                 await using var path = new QuicPath();
+                path.UseDatagrams = plan != null && _options.VeilNet!.Datagrams && open.Datagrams && QuicDatagramLink.Available;
                 var address = open.Quic switch
                 {
                     3 when _options.QuicIpv6 => DirectIpv6.Local(),
@@ -175,7 +176,7 @@ internal sealed class AgentDataSession
                     1 => _options.QuicListenAddress,
                     _ => null
                 };
-                if (QuicPath.CanAttempt(address, _options.E2eToken, _relayUri, _options.Insecure))
+                if (QuicPath.CanAttempt(address, _options.E2eToken, _relayUri, _options.Insecure, path.UseDatagrams))
                     await path.OfferAsync(address!, ws, e2eCrypto, sessionCts.Token);
                 else if (open.Quic == 2 && open.UdpEndpoint != null &&
                     IPEndPoint.TryParse(open.UdpEndpoint, out var peer) &&

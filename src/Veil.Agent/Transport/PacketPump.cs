@@ -10,6 +10,7 @@ namespace Veil.Core;
 internal static class PacketPump
 {
     internal static string Mode(QuicPath path) => path.Data == null ? "relay" :
+        path.Data is QuicDatagramLink ? (path.Punched ? "QUIC punched DATAGRAM" : "QUIC direct DATAGRAM") :
         path.Punched ? "QUIC punched stream" : "QUIC direct stream";
 
     internal static async Task RunAsync(IPacketDevice device, VeilNetPlan plan, IFrameLink control,
@@ -18,6 +19,10 @@ internal static class PacketPump
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var stop = lifetime.Token;
         var data = path.Data ?? control;
+        // DATAGRAM uses QUIC TLS and packet numbers directly. The ordered Veil
+        // frame counter is only valid for streams and must not reject reordered IP.
+        bool datagrams = data is QuicDatagramLink;
+        using var interrupt = datagrams ? stop.Register(data.Abort) : default;
         var outbound = Channel.CreateBounded<(byte[] Packet, int Length)>(new BoundedChannelOptions(64)
             { SingleReader = true, SingleWriter = true });
         var pool = ArrayPool<byte>.Shared;
@@ -41,7 +46,8 @@ internal static class PacketPump
             {
                 try
                 {
-                    await data.SendAsync(crypto.Seal(packet.AsSpan(0, length)), true, stop);
+                    if (datagrams) await data.SendAsync(packet.AsMemory(0, length), true, stop);
+                    else await data.SendAsync(crypto.Seal(packet.AsSpan(0, length)), true, stop);
                 }
                 finally { pool.Return(packet, true); }
             }
@@ -53,9 +59,9 @@ internal static class PacketPump
             byte[] packet = new byte[plan.Mtu];
             while (!stop.IsCancellationRequested)
             {
-                var frame = await FrameIo.ReceiveFullMessageAsync(data, encrypted, stop);
+                var frame = await FrameIo.ReceiveFullMessageAsync(data, datagrams ? packet : encrypted, stop);
                 if (frame.Closed) return;
-                var size = crypto.Open(encrypted.AsSpan(0, frame.Count), packet);
+                var size = datagrams ? frame.Count : crypto.Open(encrypted.AsSpan(0, frame.Count), packet);
                 if (plan.Allows(packet.AsSpan(0, size), true)) device.Write(packet, size);
             }
         }
