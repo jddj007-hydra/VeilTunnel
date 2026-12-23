@@ -9,7 +9,7 @@
 
 ## 独立 UDP 打洞（实验性，IPv4）
 
-适合两个站点都在 NAT 后面，且允许对外 UDP 的形态 D 端口转发。Client 与 Agent 可使用原来的 Relay，不需要 WG、提前填写对端 IP 或在家庭路由器上开入站端口。要让两个完整子网互通，仍请使用 [WireGuard 双站点指南](mesh.md)。
+适合两个站点都在 NAT 后面，且允许对外 UDP 的形态 D 端口转发。Client 与 Agent 可使用原来的 Relay，不需要 WG、提前填写对端 IP 或在家庭路由器上开入站端口。需要双站点子网互通时，可用 [VeilNet](veilnet.md) 或 [WireGuard](mesh.md)。
 
 ### 配置
 

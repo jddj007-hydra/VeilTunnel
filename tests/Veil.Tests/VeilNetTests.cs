@@ -99,6 +99,24 @@ public class VeilNetTests
         Assert.False(plan.Allows(packet, false));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DatagramSessionRejectsMismatchedCredentials(bool badPin)
+    {
+        if (Environment.GetEnvironmentVariable("VEIL_REQUIRE_DGRAM") != "1" && !QuicDatagramLink.Available) return;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        var ticket = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        await using var server = new QuicDatagramLink(true, new(IPAddress.Loopback, 0));
+        var (port, pin) = await server.ListenAsync(ticket, ct);
+        if (badPin) pin[0] ^= 1;
+        else ticket[0] ^= 1;
+        await using var client = new QuicDatagramLink(false, new(IPAddress.Loopback, port));
+        await Assert.ThrowsAnyAsync<IOException>(() => client.ConfirmAsync(ticket, pin, ct));
+        Assert.False(ct.IsCancellationRequested);
+    }
+
     [Fact]
     public async Task NativeDatagramsPreservePacketBoundaries()
     {
