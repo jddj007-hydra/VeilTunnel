@@ -388,7 +388,7 @@ public sealed class AgentWorker : BackgroundService
         }
     }
 
-    private static bool ValidateOptions(
+    internal static bool ValidateOptions(
         AgentOptions opts,
         out Uri? relayUri,
         out string token,
