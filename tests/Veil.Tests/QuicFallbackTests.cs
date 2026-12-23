@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Builder;
@@ -14,42 +13,28 @@ using Xunit;
 
 namespace Veil.Tests;
 
-// Executable design for #7. No capability is advertised by shipping clients.
 public sealed partial class ReverseRelayTests
 {
-    private static async Task<bool> TryDirectAsync(bool negotiated, Func<CancellationToken, Task<bool>> attempt,
-        TimeSpan budget, CancellationToken ct)
+    [Fact]
+    public void DirectModeIsOptIn()
     {
-        ct.ThrowIfCancellationRequested();
-        if (!negotiated) return false;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(budget);
-        try
-        {
-            var result = await attempt(timeout.Token).WaitAsync(timeout.Token);
-            ct.ThrowIfCancellationRequested();
-            return result && !timeout.IsCancellationRequested;
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
-        {
-            return false;
-        }
+        var relay = new Uri("wss://relay.example.org/tunnel");
+        Assert.False(Veil.Client.Core.QuicPath.CanAttempt(null, "test", relay, false));
+        Assert.False(Veil.Client.Core.QuicPath.CanAttempt("127.0.0.1", "", relay, false));
+        Assert.False(Veil.Client.Core.QuicPath.CanAttempt("127.0.0.1", "test", relay, true));
+        Assert.False(Veil.Client.Core.QuicPath.CanAttempt("0.0.0.0", "test", relay, false));
     }
 
-    [Fact]
-    public async Task LegacySkipsAttemptAndAuthorizationFailureCannotDowngrade()
+    [Theory]
+    [InlineData("127.0.0.1", "127.0.0.1", true)]
+    [InlineData("127.0.0.1", "127.0.0.2", false)]
+    [InlineData(null, "127.0.0.1", false)]
+    [InlineData("127.0.0.1", null, false)]
+    public async Task RealWssPairChoosesDataPathAndHonorsRevocation(string? bind, string? remote, bool direct)
     {
-        var budget = TimeSpan.FromSeconds(1);
-        Assert.False(await TryDirectAsync(false, _ => throw new InvalidOperationException(), budget, default));
-        await Assert.ThrowsAsync<AuthenticationException>(() =>
-            TryDirectAsync(true, _ => throw new AuthenticationException(), budget, default));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            TryDirectAsync(true, _ => Task.FromResult(false), budget, new CancellationToken(true)));
-    }
-
-    [Fact]
-    public async Task SimulatedDirectDeadlineFallsBackToRealWssEcho()
-    {
+        if (Environment.GetEnvironmentVariable("VEIL_REQUIRE_QUIC") == "1")
+            Assert.True(Veil.Client.Core.QuicPath.Supported, "CI requires native QUIC");
+        direct &= Veil.Client.Core.QuicPath.Supported;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = cts.Token;
         using var key = RSA.Create(2048);
@@ -72,29 +57,40 @@ public sealed partial class ReverseRelayTests
         var uri = new UriBuilder(DirectModeTests.GetWsUri(app, "/api/v1/stream")) { Scheme = "wss" }.Uri;
         using var agent = new AgentWorker(new MutableOptionsMonitor<AgentOptions>(new()
         {
-            SiteId = "lab", Token = "agent-test", RelayUrl = uri.ToString(), AllowedTargets = [target], Insecure = true
+            QuicListenAddress = bind, E2eToken = "paired-test", SiteId = "lab", Token = "agent-test", RelayUrl = uri.ToString(), AllowedTargets = [target], Insecure = true
         }), app.Services.GetRequiredService<ILogger<AgentWorker>>());
         await agent.StartAsync(ct);
         var registry = app.Services.GetRequiredService<VeilRelayRegistry>();
         await WaitUntilAsync(() => registry.OnlineAgentCount == 1, ct);
-        var direct = await TryDirectAsync(true, async deadline =>
-        {
-            await Task.Delay(Timeout.Infinite, deadline);
-            return true;
-        }, TimeSpan.FromMilliseconds(100), ct);
-        Assert.False(direct);
         var client = new TunnelClient(new ClientOptions
         {
-            Server = uri, Site = "lab", User = "test", Token = "client-test", Local = "127.0.0.1:0",
+            QuicAddress = remote, E2eToken = "paired-test", Server = uri, Site = "lab", User = "test", Token = "client-test", Local = "127.0.0.1:0",
             Remote = target, Insecure = true, Reconnect = false
-        }, new Log(Veil.Client.LogLevel.Error));
+        }, new Log(Veil.Client.LogLevel.Info));
         var endpoint = client.Listen();
         var run = client.RunAsync(ct);
         try
         {
             using var tcp = new TcpClient();
             await tcp.ConnectAsync(endpoint, ct);
-            await AssertEchoAsync(tcp.GetStream(), RandomNumberGenerator.GetBytes(4096), ct);
+            var stream = tcp.GetStream();
+            await AssertEchoAsync(stream, RandomNumberGenerator.GetBytes(4096), ct);
+            var before = registry.ActiveRelayBytes;
+            Assert.Equal(1, registry.ActiveSessionCount);
+            for (int i = 0; i < 8; i++)
+                await AssertEchoAsync(stream, RandomNumberGenerator.GetBytes(32 * 1024), ct);
+            var delta = registry.ActiveRelayBytes - before;
+            if (direct) Assert.InRange(delta, 0, 128);
+            else Assert.True(delta >= 512 * 1024, $"Expected WSS forwarding, got {delta}");
+            registry.ReconcileConfig(new VeilRelayOptions
+            {
+                Sites = [new() { Id = "lab", Token = "agent-test" }], Users = []
+            });
+            await WaitUntilAsync(() => registry.ActiveSessionCount == 0, ct);
+            using var closed = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            closed.CancelAfter(TimeSpan.FromSeconds(5));
+            try { Assert.Equal(0, await stream.ReadAsync(new byte[1], closed.Token)); }
+            catch (IOException) { /* TCP reset also signals termination */ }
         }
         finally
         {

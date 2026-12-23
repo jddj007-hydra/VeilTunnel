@@ -30,6 +30,8 @@ public sealed class VeilRelayRegistry : IDisposable
     }
 
     public int OnlineAgentCount => _agents.Count;
+    internal long ActiveRelayBytes => _active.Values.Sum(s =>
+        Interlocked.Read(ref s.BytesClientToAgent) + Interlocked.Read(ref s.BytesAgentToClient));
     public int ActiveSessionCount => _active.Count;
 
     internal AgentControlHandle? GetOnlineAgent(string siteId)

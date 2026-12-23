@@ -7,6 +7,9 @@ namespace Veil.Agent;
 /// </summary>
 public sealed class AgentOptions
 {
+    /// <summary>Optional local address for per-session QUIC listeners. Disabled by default.</summary>
+    public string? QuicListenAddress { get; set; }
+
     public MeshOptions? Mesh { get; set; }
 
     public const string SectionName = "VeilAgent";

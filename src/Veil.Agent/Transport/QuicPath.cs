@@ -1,0 +1,209 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Quic;
+using System.Net.WebSockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+#if VEIL_CLIENT_CORE
+namespace Veil.Client.Core;
+#else
+namespace Veil.Core;
+#endif
+
+// .NET 8 marks QUIC as preview. Keep the annotations local to this optional transport.
+// All calls are gated on IsSupported; no libmsquic dependency for ordinary tunnels.
+#pragma warning disable CA2252, CA1416
+internal sealed class QuicPath : IAsyncDisposable
+{
+    private static readonly SslApplicationProtocol Alpn = new("veil-data-1");
+    internal const byte OfferType = 0x41;
+    private const byte SelectType = 0x42;
+    private const int AttemptMs = 1500;
+    private sealed record Offer(int Port, byte[] Pin, byte[] Ticket);
+
+    private QuicConnection? _connection;
+    private QuicStream? _stream;
+    public WebSocket? Data { get; private set; }
+    public bool Negotiated { get; private set; }
+    public static bool Supported => QuicConnection.IsSupported && QuicListener.IsSupported;
+
+    public static bool CanAttempt(string? address, string? token, Uri relay, bool insecure) =>
+        !string.IsNullOrWhiteSpace(token) && relay.Scheme == "wss" && (!insecure || relay.IsLoopback)
+        && IPAddress.TryParse(address, out var ip) && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any)
+        && !ip.IsIPv6Multicast && Supported;
+
+    // Both the pin and the one-use ticket travel ONLY in the authenticated E2E session
+    // that contains Open. There is no user/target selector on the UDP listener.
+    public async Task OfferAsync(string bindAddress, WebSocket control, VeilCrypto crypto, CancellationToken ct)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=veil-session", key, HashAlgorithmName.SHA256);
+        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5));
+        QuicListener listener;
+        try
+        {
+            listener = await QuicListener.ListenAsync(new QuicListenerOptions
+            {
+                ListenEndPoint = new IPEndPoint(IPAddress.Parse(bindAddress), 0),
+                ApplicationProtocols = [Alpn],
+                ListenBacklog = 1,
+                ConnectionOptionsCallback = (_, _, _) => ValueTask.FromResult(new QuicServerConnectionOptions
+                {
+                    DefaultCloseErrorCode = 0, DefaultStreamErrorCode = 1,
+                    MaxInboundBidirectionalStreams = 1, MaxInboundUnidirectionalStreams = 0,
+                    IdleTimeout = TimeSpan.FromMinutes(2),
+                    ServerAuthenticationOptions = new SslServerAuthenticationOptions
+                    {
+                        ApplicationProtocols = [Alpn], ServerCertificate = cert
+                    }
+                })
+            }, ct);
+        }
+        catch (Exception ex) when (ex is QuicException or System.Net.Sockets.SocketException or PlatformNotSupportedException)
+        {
+            return; // No offer was sent. Ordinary paired WSS.
+        }
+
+        await using var ownedListener = listener;
+        var offer = new Offer(listener.LocalEndPoint.Port, cert.GetCertHash(HashAlgorithmName.SHA256),
+            RandomNumberGenerator.GetBytes(32));
+        Negotiated = true;
+        using var decision = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        decision.CancelAfter(TimeSpan.FromSeconds(5));
+        await SendAsync(control, crypto, RelayProtocol.EncodeJsonFrame(OfferType, offer), decision.Token);
+        var choice = new byte[128];
+        var readChoice = WsFrameIo.ReceiveBinaryMessageAsync(control, choice, decision.Token);
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(decision.Token);
+        attempt.CancelAfter(AttemptMs);
+        var accept = AcceptAsync(listener, offer.Ticket, attempt.Token);
+        try
+        {
+            if (await Task.WhenAny(readChoice, accept) == readChoice) attempt.Cancel();
+            try { await accept; }
+            catch (OperationCanceledException) when (!decision.IsCancellationRequested) { }
+            catch (QuicException ex) when (IsNetworkFailure(ex)) { }
+            var length = await readChoice;
+            var plain = new byte[2];
+            if (crypto.Open(choice.AsSpan(0, length), plain) != 2 || plain[0] != SelectType || plain[1] > 1)
+                throw new AuthenticationException("Invalid transport choice");
+            if (plain[1] == 0)
+                await DisposeAsync();
+            else if (Data == null)
+                throw new AuthenticationException("Direct transport not confirmed");
+        }
+        finally
+        {
+            decision.Cancel();
+            try { await readChoice; } catch { /* already failed or canceled */ }
+            CryptographicOperations.ZeroMemory(offer.Ticket);
+        }
+    }
+
+    private async Task AcceptAsync(QuicListener listener, byte[] ticket, CancellationToken ct)
+    {
+        _connection = await listener.AcceptConnectionAsync(ct);
+        _stream = await _connection.AcceptInboundStreamAsync(ct);
+        var proof = new byte[32];
+        await _stream.ReadExactlyAsync(proof, ct);
+        if (!CryptographicOperations.FixedTimeEquals(ticket, proof))
+            throw new AuthenticationException("Wrong QUIC session");
+        await _stream.WriteAsync(new byte[] { 1 }, ct);
+        Data = WebSocket.CreateFromStream(_stream, true, null, TimeSpan.FromSeconds(20));
+    }
+
+    public async Task ChooseAsync(string address, ReadOnlyMemory<byte> frame, WebSocket control,
+        VeilCrypto crypto, CancellationToken ct)
+    {
+        Negotiated = true;
+        if (!RelayProtocol.TryDecodeJsonFrame<Offer>(frame.Span, OfferType, out var offer, out _)
+            || offer is not { Port: >= 1024 and <= 65535, Pin.Length: 32, Ticket.Length: 32 })
+            throw new AuthenticationException("Invalid QUIC offer");
+
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        attempt.CancelAfter(AttemptMs);
+        try
+        {
+            _connection = await QuicConnection.ConnectAsync(new QuicClientConnectionOptions
+            {
+                RemoteEndPoint = new IPEndPoint(IPAddress.Parse(address), offer.Port),
+                DefaultCloseErrorCode = 0, DefaultStreamErrorCode = 1,
+                MaxInboundBidirectionalStreams = 0, MaxInboundUnidirectionalStreams = 0,
+                IdleTimeout = TimeSpan.FromMinutes(2),
+                ClientAuthenticationOptions = new SslClientAuthenticationOptions
+                {
+                    ApplicationProtocols = [Alpn], TargetHost = "veil-session",
+                    RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                        certificate != null && CryptographicOperations.FixedTimeEquals(
+                            certificate.GetCertHash(HashAlgorithmName.SHA256), offer.Pin)
+                }
+            }, attempt.Token);
+            _stream = await _connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, attempt.Token);
+            await _stream.WriteAsync(offer.Ticket, attempt.Token);
+            var ready = new byte[1];
+            await _stream.ReadExactlyAsync(ready, attempt.Token);
+            if (ready[0] != 1) throw new AuthenticationException("Invalid QUIC confirmation");
+            Data = WebSocket.CreateFromStream(_stream, false, null, TimeSpan.FromSeconds(20));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && attempt.IsCancellationRequested) { }
+        catch (QuicException ex) when (IsNetworkFailure(ex)) { }
+        finally { CryptographicOperations.ZeroMemory(offer.Ticket); }
+
+        ct.ThrowIfCancellationRequested();
+        if (Data == null) await DisposeAsync();
+        await SendAsync(control, crypto, new byte[] { SelectType, Data == null ? (byte)0 : (byte)1 }, ct);
+    }
+
+    private static bool IsNetworkFailure(QuicException ex) =>
+        ex.QuicError is QuicError.ConnectionTimeout or QuicError.ConnectionRefused
+            or QuicError.ConnectionIdle;
+
+    private static async Task SendAsync(WebSocket ws, VeilCrypto crypto, byte[] plain, CancellationToken ct) =>
+        await ws.SendAsync(crypto.Seal(plain), WebSocketMessageType.Binary, true, ct);
+
+    // Relay owns the authorization lease even after upgrade. Only liveness bytes
+    // cross WSS. Losing this session or its heartbeat stops the data pumps.
+    public static async Task WatchAsync(WebSocket control, CancellationTokenSource session)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+        var read = ReadAsync(control, stop.Token);
+        var beat = BeatAsync(control, stop.Token);
+        await Task.WhenAny(read, beat);
+        session.Cancel();
+        stop.Cancel();
+        try { await Task.WhenAll(read, beat); }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException) { }
+    }
+
+    private static async Task ReadAsync(WebSocket ws, CancellationToken ct)
+    {
+        var buf = new byte[1];
+        while (!ct.IsCancellationRequested)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(35));
+            var msg = await ws.ReceiveAsync(buf.AsMemory(), deadline.Token);
+            if (msg.MessageType != WebSocketMessageType.Binary || !msg.EndOfMessage || msg.Count != 1 || buf[0] != 0)
+                return;
+        }
+    }
+
+    private static async Task BeatAsync(WebSocket ws, CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+        while (await timer.WaitForNextTickAsync(ct))
+            await ws.SendAsync(new byte[1], WebSocketMessageType.Binary, true, ct);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Data?.Dispose();
+        Data = null;
+        if (_stream != null) await _stream.DisposeAsync();
+        _stream = null;
+        if (_connection != null) await _connection.DisposeAsync();
+        _connection = null;
+    }
+}
+#pragma warning restore CA2252, CA1416
