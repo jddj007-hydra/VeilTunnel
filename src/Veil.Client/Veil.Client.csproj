@@ -16,7 +16,7 @@
 
   <ItemGroup>
     <Compile Include="..\Veil.Server\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
-    <Compile Include="../Veil.Agent/Transport/QuicPath.cs" Link="Shared/QuicPath.cs" />
+    <Compile Include="../Veil.Agent/Transport/*.cs" Link="Shared/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

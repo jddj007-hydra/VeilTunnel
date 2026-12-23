@@ -54,6 +54,83 @@ for i in 1 2; do
   run "$i" ip route add default via "172.16.$i.1"
 done
 
+wait_for() {
+  for _ in {1..50}; do
+    if "$@"; then return 0; fi
+    sleep 1
+  done
+  echo "Timed out waiting for $1" >&2
+  return 1
+}
+
+# Independent transport regression. Run before creating any WireGuard devices.
+# The reflector is deliberately lab-only, scoped to the isolated hub namespace.
+if [[ -n "$client" ]]; then
+  run h python3 -u - >"$tmp/stun.log" 2>&1 <<'PY' &
+import socket, struct
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("198.18.1.1", 3478))
+print("ready")
+while True:
+    req, addr = s.recvfrom(2048)
+    if len(req) != 20 or req[:8] != bytes.fromhex("000100002112a442"):
+        continue
+    ip = int.from_bytes(socket.inet_aton(addr[0]), "big")
+    value = struct.pack("!HHHHI", 32, 8, 1, addr[1] ^ 0x2112, ip ^ 0x2112a442)
+    s.sendto(b"\x01\x01\x00\x0c" + req[4:] + value, addr)
+    print(addr[0], addr[1])
+PY
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/pkey" -out "$tmp/pcert" -days 1 \
+    -subj /CN=203.0.113.1 -addext subjectAltName=IP:203.0.113.1 2>/dev/null
+  cat > "$tmp/prelay.json" <<JSON
+{"Kestrel":{"Endpoints":{"Https":{"Url":"https://203.0.113.1:8444","Certificate":{"Path":"$tmp/pcert","KeyPath":"$tmp/pkey"}}}},
+ "VeilRelay":{"Users":[{"Name":"tester","Token":"lab-test","AllowedSites":["west"],"AllowedTargets":["127.0.0.1:12223"]}],
+ "Sites":[{"Id":"west","Token":"lab-agent"}]}}
+JSON
+  cat > "$tmp/pagent.json" <<JSON
+{"VeilAgent":{"SiteId":"west","Token":"lab-agent","RelayUrl":"wss://203.0.113.1:8444/api/v1/stream",
+ "E2eToken":"lab-secret","QuicStun":"198.18.1.1:3478","AllowedTargets":["127.0.0.1:12223"]}}
+JSON
+  cat > "$tmp/pclient.json" <<JSON
+{"nodes":{"test":{"server":"wss://203.0.113.1:8444/api/v1/stream","user":"tester",
+"site":"west","token":"lab-test","e2eToken":"lab-secret","quicStun":"198.18.1.1:3478",
+"local":"127.0.0.1:15556","remote":"127.0.0.1:12223","reconnect":false}}}
+JSON
+  run h "$dotnet" "$relay/veil-relay.dll" --config "$tmp/prelay.json" >"$tmp/prelay.log" 2>&1 &
+  wait_for grep -q 'Now listening' "$tmp/prelay.log"
+  wait_for grep -q 'ready' "$tmp/stun.log"
+  mkdir "$tmp/payload"
+  head -c 1048576 /dev/urandom > "$tmp/payload/data"
+  run 2 python3 -m http.server 12223 --bind 127.0.0.1 --directory "$tmp/payload" >"$tmp/phttp.log" 2>&1 &
+  run 2 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/pagent.json" >"$tmp/pagent.log" 2>&1 &
+  wait_for grep -q 'Agent online' "$tmp/pagent.log"
+  run 1 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$client/veil.dll" --config "$tmp/pclient.json" test >"$tmp/pclient.log" 2>&1 &
+  wait_for grep -q 'listening on' "$tmp/pclient.log"
+  verify_mode() {
+    run 1 curl --noproxy '*' -fsS --max-time 16 http://127.0.0.1:15556/data > "$tmp/preceived"
+    cmp "$tmp/payload/data" "$tmp/preceived"
+    grep 'tunnel established' "$tmp/pclient.log" | tail -n 1 | grep -F "$1"
+  }
+  verify_mode 'QUIC punched'
+  grep -q '^198.18.1.2 ' "$tmp/stun.log"
+  grep -q '^198.18.2.2 ' "$tmp/stun.log"
+  run h iptables -I FORWARD -p udp -j DROP
+  verify_mode 'relay→west'
+  run h iptables -D FORWARD -p udp -j DROP
+  # Mapping discovery succeeds, but the QUIC handshake is blackholed.
+  run h iptables -I FORWARD -p udp -m length --length 1200:65535 -j DROP
+  verify_mode 'relay→west'
+  run h iptables -D FORWARD -p udp -m length --length 1200:65535 -j DROP
+  run h iptables -I INPUT -p udp --dport 3478 -j DROP
+  verify_mode 'relay→west'
+  run h iptables -D INPUT -p udp --dport 3478 -j DROP
+  verify_mode 'QUIC punched'
+  echo "Verified standalone QUIC behind two NATs before WG setup, WSS fallback and direct recovery"
+  for site in h 1 2; do
+    ip netns pids "$ns-$site" | xargs -r kill
+  done
+fi
+
 for i in h 1 2; do
   wg genkey > "$tmp/$i"
   wg pubkey < "$tmp/$i" > "$tmp/$i.pub"
@@ -118,14 +195,6 @@ start_agent() {
 }
 start_agent 1
 start_agent 2
-wait_for() {
-  for _ in {1..50}; do
-    if "$@"; then return 0; fi
-    sleep 1
-  done
-  echo "Timed out waiting for $1" >&2
-  return 1
-}
 for i in 1 2; do
   wait_for grep -qi 'reachable=true' "$tmp/$i.log"
   run "$i" ping -nqc 2 -W 1 "10.221.0.$((3-i))"

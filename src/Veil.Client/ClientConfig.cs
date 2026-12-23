@@ -91,6 +91,7 @@ internal sealed class NodeConfig
     public string? E2eTokenFile { get; init; }
 
     public string? QuicAddress { get; init; }
+    public string? QuicStun { get; init; }
     public string? Local { get; init; }
     public string? Remote { get; init; }
     public bool? Reconnect { get; init; }
@@ -323,6 +324,7 @@ internal static class ConfigStore
             User = user,
             Token = token,
             QuicAddress = node?.QuicAddress,
+            QuicStun = node?.QuicStun,
             E2eToken = e2eToken,
             Local = local,
             Remote = remote,
@@ -411,6 +413,7 @@ internal static class ConfigStore
             Token = ownToken ? token : fallback?.Token,
             TokenFile = ownToken ? tokenFile : fallback?.TokenFile,
             QuicAddress = ReadString(obj, "quicAddress"),
+            QuicStun = ReadString(obj, "quicStun"),
             E2eToken = ownE2eToken ? e2eToken : fallback?.E2eToken,
             E2eTokenFile = ownE2eToken ? e2eTokenFile : fallback?.E2eTokenFile,
             Local = local,

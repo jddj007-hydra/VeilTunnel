@@ -1,6 +1,6 @@
 # Veil
 
-> [形态 D 可选 QUIC 直连](docs/quic-direct.md)保留 WSS 配对、授权和回退。仅两端显式配置时尝试直连。
+> [形态 D 可选 QUIC 直连](docs/quic-direct.md)支持独立 UDP 打洞，无需 WireGuard 或预设对端公网地址。保留 WSS 配对、授权和回退。仅两端显式配置时尝试直连。
 
 > 实验功能：[Linux WireGuard 直连与中继回退](docs/mesh.md)。默认关闭，保留原有 A–D 模式。
 

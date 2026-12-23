@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -158,6 +159,16 @@ internal sealed class AgentDataSession
                 if (open.Quic == 1 && QuicPath.CanAttempt(_options.QuicListenAddress,
                     _options.E2eToken, _relayUri, _options.Insecure))
                     await path.OfferAsync(_options.QuicListenAddress!, ws, e2eCrypto, sessionCts.Token);
+                else if (open.Quic == 2 && open.UdpEndpoint != null &&
+                    IPEndPoint.TryParse(open.UdpEndpoint, out var peer) &&
+                    StunBinding.Server(_options.QuicStun) is { } stun &&
+                    StunBinding.Allowed(peer, stun, _relayUri.IsLoopback) &&
+                    await path.DiscoverAsync(_options.QuicStun, _options.E2eToken, _relayUri,
+                        _options.Insecure, sessionCts.Token) != null)
+                {
+                    await path.OfferAsync(IPAddress.Loopback.ToString(), ws, e2eCrypto, sessionCts.Token, peer);
+                    if (path.Data == null) await path.DisposeAsync();
+                }
 
                 // 5) Dial local / LAN TCP target
                 using var tcp = new TcpClient();
