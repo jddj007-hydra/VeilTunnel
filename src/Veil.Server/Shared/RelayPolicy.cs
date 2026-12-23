@@ -6,6 +6,23 @@ namespace Veil.Core;
 
 internal static class RelayPolicy
 {
+    internal static Uri[] Endpoints(Uri primary, string[] additional)
+    {
+        if (additional.Length == 0) return [primary];
+        if (additional.Length > 3) throw new ArgumentException("At most four relays");
+        var endpoints = new List<Uri>();
+        foreach (var url in additional.Prepend(primary.AbsoluteUri))
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var u) ||
+                (u.Scheme is not ("ws" or "wss") && !IsNative(u)) ||
+                u.UserInfo.Length != 0 || u.Fragment.Length != 0 || endpoints.Contains(u) ||
+                (primary.Scheme is "wss" or "tls" or "quic" && u.Scheme is "ws" or "tcp"))
+                throw new ArgumentException("Invalid, duplicate or downgraded relay");
+            endpoints.Add(u);
+        }
+        return endpoints.ToArray();
+    }
+
     public static bool IsNative(Uri uri) => uri.Scheme is "tcp" or "tls" or "quic" &&
         uri.Port > 0 && uri.Host.Length > 0 && uri.AbsolutePath is "" or "/" &&
         uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0;

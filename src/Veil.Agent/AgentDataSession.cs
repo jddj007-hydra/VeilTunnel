@@ -36,6 +36,11 @@ internal sealed class AgentDataSession
     public async Task RunAsync(CancellationToken ct)
     {
         var sid = _dial.Sid;
+        var peerConfig = _options.NetworkPeers.FirstOrDefault(p => p.Target == _dial.Target);
+        if (_options.NetworkPeers.Length != 0 && TargetMatcher.IsNetwork(_dial.Target) && peerConfig == null)
+            return; // Never substitute the general agent key for a missing peer.
+        var secret = peerConfig?.E2eToken ?? _options.E2eToken;
+        var networkOptions = peerConfig?.VeilNet ?? _options.VeilNet;
         byte[] attachKey;
         try
         {
@@ -105,14 +110,16 @@ internal sealed class AgentDataSession
                 e2eCrypto = await VeilCrypto.ServerHandshakeAsync(
                     (buf, c) => FrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
                     (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
-                    token: _options.E2eToken ?? string.Empty,
+                    token: secret ?? string.Empty,
                     hkdfInfo: VeilCrypto.DirectHkdfInfo,
                     hsCts.Token).ConfigureAwait(false);
             }
 
             using (e2eCrypto)
             {
-                var recvCap = Math.Max(_options.BufferSize, 64 * 1024);
+                // Only the bounded Open envelope uses these buffers for network
+                // sessions. PacketPump owns its own MTU-sized data buffers.
+                var recvCap = TargetMatcher.IsNetwork(_dial.Target) ? 4096 : Math.Max(_options.BufferSize, 64 * 1024);
                 var sealedBuf = new byte[recvCap + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
                 var plainBuf = new byte[recvCap];
 
@@ -149,12 +156,12 @@ internal sealed class AgentDataSession
 
                 // Security guard: E2E target must match the Relay-authorized dial target AND local allowlist.
                 bool datagram = TargetMatcher.IsUdp(requested);
-                VeilNetPlan? plan = network && _options.VeilNet != null ? new VeilNetPlan(_options.VeilNet) : null;
+                VeilNetPlan? plan = network && networkOptions != null ? new VeilNetPlan(networkOptions).Negotiate(open.NetworkPlan) : null;
                 bool matches = network
-                    ? plan != null && !_options.Insecure && !string.IsNullOrWhiteSpace(_options.E2eToken) &&
-                      requested == _dial.Target && open.NetworkPlan == plan.Expected
+                    ? plan != null && !_options.Insecure && !string.IsNullOrWhiteSpace(secret) &&
+                      requested == _dial.Target
                     : datagram
-                    ? !string.IsNullOrWhiteSpace(_options.E2eToken) && requested.Equals(_dial.Target, StringComparison.OrdinalIgnoreCase)
+                    ? !string.IsNullOrWhiteSpace(secret) && requested.Equals(_dial.Target, StringComparison.OrdinalIgnoreCase)
                     : !TargetMatcher.IsUdp(_dial.Target) && TargetMatcher.NormalizedEquals(requested, _dial.Target);
                 if (!matches || !TargetMatcher.IsAllowed(requested, _options.EffectiveAllowedTargets, allowWildcardStar: false))
                 {
@@ -166,9 +173,18 @@ internal sealed class AgentDataSession
                     return;
                 }
 
+                // Check the complete authorized path without opening a device,
+                // dialing a target or competing with an existing QUIC session.
+                if (plainBuf[0] == RelayProtocol.MsgNetworkHealth)
+                {
+                    if (plan != null)
+                        await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, plan.Confirmation, sessionCts.Token);
+                    return;
+                }
+
                 // Negotiate only inside the authorized E2E session. Exactly one target dial follows.
                 await using var path = new QuicPath();
-                path.UseDatagrams = plan != null && _options.VeilNet!.Datagrams && open.Datagrams && QuicDatagramLink.Available;
+                path.UseDatagrams = plan != null && networkOptions!.Datagrams && open.Datagrams && QuicDatagramLink.Available;
                 var address = open.Quic switch
                 {
                     3 when _options.QuicIpv6 => DirectIpv6.Local(),
@@ -176,13 +192,13 @@ internal sealed class AgentDataSession
                     1 => _options.QuicListenAddress,
                     _ => null
                 };
-                if (QuicPath.CanAttempt(address, _options.E2eToken, _relayUri, _options.Insecure, path.UseDatagrams))
+                if (QuicPath.CanAttempt(address, secret, _relayUri, _options.Insecure, path.UseDatagrams))
                     await path.OfferAsync(address!, ws, e2eCrypto, sessionCts.Token);
                 else if (open.Quic == 2 && open.UdpEndpoint != null &&
                     IPEndPoint.TryParse(open.UdpEndpoint, out var peer) &&
                     StunBinding.Server(_options.QuicStun) is { } stun &&
                     StunBinding.Allowed(peer, stun, _relayUri.IsLoopback) &&
-                    await path.DiscoverAsync(_options.QuicStun, _options.E2eToken, _relayUri,
+                    await path.DiscoverAsync(_options.QuicStun, secret, _relayUri,
                         _options.Insecure, sessionCts.Token) != null)
                 {
                     await path.OfferAsync(IPAddress.Loopback.ToString(), ws, e2eCrypto, sessionCts.Token, peer);
@@ -207,7 +223,7 @@ internal sealed class AgentDataSession
                 if (plan != null)
                 {
                     using var device = await plan.OpenAsync(sessionCts.Token);
-                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, "veilnet/1", sessionCts.Token);
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, plan.Confirmation, sessionCts.Token);
                     sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
                     _logger.LogInformation("[{Sid}] VeilNet active via {Transport}", sid, PacketPump.Mode(path));
                     await PacketPump.RunAsync(device, plan, ws, path, e2eCrypto, sessionCts.Token,
