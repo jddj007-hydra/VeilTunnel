@@ -58,6 +58,11 @@ public sealed class AgentWorker : BackgroundService
                     }
                     else
                     {
+                        using var retire = generation.Token.Register(() =>
+                        {
+                            opts.VeilNet?.Slot.Dispose();
+                            foreach (var peer in opts.NetworkPeers) peer.VeilNet?.Slot.Dispose();
+                        });
                         var urls = RelayPolicy.Endpoints(primary!, opts.AdditionalRelays);
                         await Task.WhenAll(urls.Select(url => MaintainAsync(opts, url, token, generation.Token)));
                     }

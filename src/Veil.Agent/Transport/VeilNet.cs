@@ -16,6 +16,8 @@ public sealed class VeilNetOptions
     public string[] LocalSubnets { get; set; } = [];
     public string[] RemoteSubnets { get; set; } = [];
     public int Mtu { get; set; } = 1120;
+    public int InterfaceHoldSeconds { get; set; }
+    internal DeviceSlot Slot { get; } = new();
     public bool DynamicRoutes { get; set; }
     public bool Datagrams { get; set; }
 }
@@ -111,6 +113,8 @@ internal sealed class VeilNetPlan
 
     internal VeilNetPlan(VeilNetOptions o)
     {
+        if (o.InterfaceHoldSeconds is < 0 or > 30)
+            throw new ArgumentException("InterfaceHoldSeconds must be 0..30");
         _policy = o;
         InterfaceCommand.CheckName(o.Interface);
         if (o.Mtu is < 576 or > 1150 || o.LocalSubnets is not { Length: <= 16 } ||

@@ -162,13 +162,13 @@ JSON
   cat > "$tmp/vagent.json" <<JSON
 {"VeilAgent":{"SiteId":"vnet","Token":"vnet-agent","RelayUrl":"tls://203.0.113.1:8445",
  "E2eToken":"vnet-private","QuicStun":"198.18.1.1:3478","AllowedTargets":["net://office"],
- "VeilNet":{"Interface":"veil0","Address":"10.88.0.2","Peer":"10.88.0.1","Datagrams":true,
+ "VeilNet":{"Interface":"veil0","Address":"10.88.0.2","Peer":"10.88.0.1","Datagrams":true,"InterfaceHoldSeconds":20,
  "LocalSubnets":["10.61.2.0/24"],"RemoteSubnets":["10.61.1.0/24"]}}}
 JSON
   cat > "$tmp/vclient.json" <<JSON
 {"nodes":{"test":{"server":"tls://203.0.113.1:8445","site":"vnet","user":"tester","token":"lab-test",
  "e2eToken":"vnet-private","quicStun":"198.18.1.1:3478","remote":"net://office","reconnectDelay":1,
- "probeIntervalSeconds":10,"veilNet":{"interface":"veil0","address":"10.88.0.1","peer":"10.88.0.2",
+ "probeIntervalSeconds":10,"veilNet":{"interface":"veil0","address":"10.88.0.1","peer":"10.88.0.2","interfaceHoldSeconds":20,
  "datagrams":true,"localSubnets":["10.61.1.0/24"],"remoteSubnets":["10.61.2.0/24"]}}}}
 JSON
   run 2 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/vagent.json" >"$tmp/vagent.log" 2>&1 &
@@ -223,21 +223,66 @@ PY
   wait "$downloading"
   cmp "$tmp/payload/bulk" "$tmp/sustained"
   echo "Verified VeilNet sustained TCP with reverse ICMP"
+  # Neither endpoint reconnects its TCP socket. Check the payload sequence
+  # throughout both relay fallbacks and both upgrades, not just after recovery.
+  run lan2 python3 -u - >"$tmp/echo.log" 2>&1 <<'PY' &
+import socket
+with socket.create_server(("10.61.2.2", 12226)) as listener:
+    print("listening")
+    peer, _ = listener.accept()
+    with peer:
+        while data := peer.recv(65536):
+            peer.sendall(data)
+PY
+  wait_for grep -q listening "$tmp/echo.log"
+  run lan1 python3 -u - "$tmp/finish" >"$tmp/continuity.log" 2>&1 <<'PY' &
+import os, socket, sys, time
+with socket.create_connection(("10.61.2.2", 12226), timeout=75) as sock:
+    count, gap, last = 0, 0, time.monotonic()
+    while True:
+        frame = count.to_bytes(8, "big") + os.urandom(4088)
+        sock.sendall(frame)
+        received = bytearray()
+        while len(received) < len(frame):
+            part = sock.recv(len(frame) - len(received))
+            if not part:
+                raise RuntimeError("TCP closed")
+            received.extend(part)
+        assert received == frame
+        now = time.monotonic()
+        gap, last = max(gap, now-last), now
+        count += 1
+        if count == 1:
+            print("ready")
+        if os.path.exists(sys.argv[1]):
+            print(f"SWITCH one TCP connection frames={count} maxEchoGap={gap:.3f}s")
+            break
+        time.sleep(.1)
+PY
+  echo_pid=$!
+  wait_for grep -q ready "$tmp/continuity.log"
+  indexes() { for site in 1 2; do run "$site" ip -o link show veil0 | cut -d: -f1; done; }
+  original=$(indexes)
   for cycle in 1 2; do
     start=$SECONDS
     run h iptables -I FORWARD -p udp -j DROP
     wait_for vmode 'via relay'
     echo "VeilNet outage cycle=$cycle fallback=$((SECONDS-start))s"
+    test "$(indexes)" = "$original"
     vcheck "relay-$cycle"
     start=$SECONDS
     run h iptables -D FORWARD -p udp -j DROP
     wait_for vmode 'QUIC punched DATAGRAM'
     echo "VeilNet recovery cycle=$cycle upgrade=$((SECONDS-start))s"
+    test "$(indexes)" = "$original"
     vcheck "recovered-$cycle"
     test "$(grep -c 'direct path confirmed twice' "$tmp/vclient.log")" -eq "$cycle"
     test "$(run 1 ip route show 10.61.2.0/24 | grep -c 'dev veil0')" -eq 1
     test "$(run 2 ip route show 10.61.1.0/24 | grep -c 'dev veil0')" -eq 1
   done
+  touch "$tmp/finish"
+  wait "$echo_pid"
+  grep '^SWITCH ' "$tmp/continuity.log"
   grep -E 'VeilNet final txPackets=[1-9].*rxPackets=[1-9]' "$tmp/vclient.log"
   test "$(grep -c 'VeilNet final' "$tmp/vclient.log")" -ge 4
   echo "Verified VeilNet TLS fallback on active UDP loss and automatic direct recovery"

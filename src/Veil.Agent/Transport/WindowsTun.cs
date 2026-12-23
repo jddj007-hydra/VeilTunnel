@@ -88,6 +88,18 @@ internal sealed class WindowsTun : IPacketDevice
         }
     }
 
+    public void DiscardPending()
+    {
+        for (int i = 0; i < 4096; i++)
+        {
+            var packet = _receive(_session, out _);
+            if (packet != 0) { _release(_session, packet); continue; }
+            if (Marshal.GetLastPInvokeError() == 259) return;
+            throw new IOException("Cannot drain Wintun");
+        }
+        throw new IOException("Wintun queue did not drain");
+    }
+
     public bool Write(byte[] packet, int length)
     {
         if ((uint)length > packet.Length) throw new ArgumentOutOfRangeException(nameof(length));
