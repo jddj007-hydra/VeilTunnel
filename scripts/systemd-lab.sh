@@ -3,7 +3,7 @@
 # runtime prefix and a network namespace for each end of the test pair.
 set -euo pipefail
 src=$1 rid=$2 ns=$3
-stage=$(mktemp -d /run/veil-ci-XXXXXXXX)
+stage=$(mktemp -d /opt/veil-ci-XXXXXXXX)
 tag=${stage##*/}
 units=("$tag-agent.service" "$tag-client.service")
 cleanup() {
