@@ -49,6 +49,27 @@ public class VeilNetTests
     }
 
     [Fact]
+    public void NewSessionCanWithdrawAndNarrowButNeverWidenRoutes()
+    {
+        var o = Config();
+        o.DynamicRoutes = true;
+        var policy = new VeilNetPlan(o);
+        const string hello = "routes/1|1120|10.88.0.2|10.88.0.1|";
+        var packet = Convert.FromHexString("450000140000000040010000c0a80102c0a80203");
+        var active = policy.Negotiate(hello + "192.168.2.0/25", true)!;
+        Assert.True(active.Allows(packet, false));
+        Assert.False(policy.Negotiate(hello)!.Allows(packet, false));
+        packet[19] = 200;
+        Assert.False(active.Allows(packet, false));
+        foreach (var bad in new[] { "192.168.2.0/23", "192.168.3.0/24", "0.0.0.0/0",
+            "192.168.2.0/24,192.168.2.1/32", "192.168.2.5/24", "10.88.0.2/32" })
+            Assert.Null(policy.Negotiate(hello + bad));
+        Assert.Null(policy.Negotiate(hello.Replace("1120", "900")));
+        Assert.Null(policy.Negotiate("veilnet/1", true));
+        Assert.Null(new VeilNetPlan(Config()).Negotiate(hello));
+    }
+
+    [Fact]
     public void SiteAndUserMustBothGrantTheNetwork()
     {
         const string network = "net://office";

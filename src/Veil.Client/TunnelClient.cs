@@ -394,7 +394,7 @@ internal sealed partial class TunnelClient
                 return EstablishResult.Fail("direct-only requires a viable QUIC candidate", permanent: true);
             }
             var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect, mapped, strict, probe,
-                requestDirect ? candidate : null, _network?.Contract, datagrams));
+                requestDirect ? candidate : null, _network?.Announcement, datagrams));
             await ws.SendAsync(sealedOpen, true, ct).ConfigureAwait(false);
 
             var plainBuf = new byte[4096];
@@ -444,14 +444,15 @@ internal sealed partial class TunnelClient
                 return EstablishResult.Fail(detail, permanent: perm);
             }
 
-            if (_network != null && !probe && msg != "veilnet/1")
-                throw new IOException("Agent did not confirm VeilNet");
+            var accepted = probe ? null : _network?.Negotiate(msg, confirmation: true);
+            if (_network != null && !probe && accepted == null)
+                throw new IOException("Agent did not confirm an allowed VeilNet route plan");
             if (strict && path?.Data == null)
             {
                 crypto.Dispose();
                 return EstablishResult.Fail("direct-only refused relay data path", permanent: true);
             }
-            return EstablishResult.Success(crypto);
+            return EstablishResult.Success(crypto) with { Network = accepted };
         }
         catch
         {
@@ -591,6 +592,7 @@ internal sealed partial class TunnelClient
 
     private readonly record struct EstablishResult(bool Ok, VeilCrypto? Crypto, string? Error, bool Permanent)
     {
+        internal VeilNetPlan? Network { get; init; }
         public static EstablishResult Success(VeilCrypto crypto) => new(true, crypto, null, false);
         public static EstablishResult Fail(string error, bool permanent) => new(false, null, error, permanent);
     }

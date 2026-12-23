@@ -154,10 +154,10 @@ internal sealed class AgentDataSession
 
                 // Security guard: E2E target must match the Relay-authorized dial target AND local allowlist.
                 bool datagram = TargetMatcher.IsUdp(requested);
-                VeilNetPlan? plan = network && networkOptions != null ? new VeilNetPlan(networkOptions) : null;
+                VeilNetPlan? plan = network && networkOptions != null ? new VeilNetPlan(networkOptions).Negotiate(open.NetworkPlan) : null;
                 bool matches = network
                     ? plan != null && !_options.Insecure && !string.IsNullOrWhiteSpace(secret) &&
-                      requested == _dial.Target && open.NetworkPlan == plan.Expected
+                      requested == _dial.Target
                     : datagram
                     ? !string.IsNullOrWhiteSpace(secret) && requested.Equals(_dial.Target, StringComparison.OrdinalIgnoreCase)
                     : !TargetMatcher.IsUdp(_dial.Target) && TargetMatcher.NormalizedEquals(requested, _dial.Target);
@@ -212,7 +212,7 @@ internal sealed class AgentDataSession
                 if (plan != null)
                 {
                     using var device = await plan.OpenAsync(sessionCts.Token);
-                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, "veilnet/1", sessionCts.Token);
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, plan.Confirmation, sessionCts.Token);
                     sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
                     _logger.LogInformation("[{Sid}] VeilNet active via {Transport}", sid, PacketPump.Mode(path));
                     await PacketPump.RunAsync(device, plan, ws, path, e2eCrypto, sessionCts.Token,

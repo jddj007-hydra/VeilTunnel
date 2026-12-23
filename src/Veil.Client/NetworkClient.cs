@@ -24,11 +24,12 @@ internal sealed partial class TunnelClient
                 var result = await EstablishTunnelAsync(link, setup.Token, path);
                 if (!result.Ok) throw new IOException(result.Error);
                 using var crypto = result.Crypto!;
-                using var device = await _network!.OpenAsync(setup.Token);
+                var active = result.Network ?? throw new IOException("Missing accepted VeilNet plan");
+                using var device = await active.OpenAsync(setup.Token);
                 started = Stopwatch.GetTimestamp();
-                _log.Info($"VeilNet {_opt.VeilNet!.Interface} active via {PacketPump.Mode(path)} MTU={_network.Mtu}");
+                _log.Info($"VeilNet {_opt.VeilNet!.Interface} active via {PacketPump.Mode(path)} MTU={active.Mtu}");
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var run = PacketPump.RunAsync(device, _network, link, path, crypto, session.Token, _log.Info);
+                var run = PacketPump.RunAsync(device, active, link, path, crypto, session.Token, _log.Info);
                 var recover = _routes.Background && path.Data == null && _opt.Reconnect &&
                     _opt.Mode != RouteMode.PreferRelay;
                 var monitor = recover ? WatchUpgradeAsync(recovery, session.Token) : Task.FromResult(false);
