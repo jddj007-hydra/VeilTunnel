@@ -45,6 +45,7 @@ public sealed class AgentOptions
     public bool Enabled { get; set; } = true;
 
     /// <summary>Relay endpoint, e.g. wss://relay.example.com/api/v1/stream or tls://relay.example.com:8445.</summary>
+    public string[] AdditionalRelays { get; set; } = [];
     public string RelayUrl { get; set; } = string.Empty;
 
     /// <summary>Site ID registered on Veil.Relay (e.g. "site-01").</summary>
