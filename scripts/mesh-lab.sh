@@ -14,7 +14,7 @@ cleanup() {
   set +e
   if ((status)); then
     tail -n 40 "$tmp"/*.log
-    for i in 1 2 h; do run "$i" ip route; run "$i" wg show mesh latest-handshakes; done
+    for i in 1 2 h; do run "$i" ip route; run "$i" wg show mesh endpoints; run "$i" wg show mesh latest-handshakes; done
   fi
   for n in "${created[@]}"; do
     ip netns pids "$n" | xargs -r kill
@@ -23,7 +23,7 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-for site in h 1 2 r1 r2; do
+for site in h 1 2 r1 r2 lan1 lan2; do
   ip netns add "$ns-$site"
   created+=("$ns-$site")
   run "$site" ip link set lo up
@@ -43,6 +43,9 @@ for i in 1 2; do
   run "$r" ip link set lan up
   run "$r" sysctl -qw net.ipv4.ip_forward=1
   run "$r" iptables -t nat -A POSTROUTING -o wan -j MASQUERADE
+  # Early inbound packets without a NAT binding must not create a local
+  # conntrack entry and reserve the tuple before the other agent sends.
+  run "$r" iptables -A INPUT -i wan -p udp -j DROP
   run "$r" iptables -A FORWARD -i wan -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
   run "$i" ip addr add "172.16.$i.2/24" dev eth0
   run "$i" ip link set eth0 up
@@ -55,21 +58,49 @@ for i in h 1 2; do
   run "$i" ip link add mesh type wireguard
   run "$i" wg set mesh listen-port 51900 private-key "$tmp/$i"
   run "$i" ip link set mesh up
+  run "$i" ip link add wg0 type wireguard
+  run "$i" wg set wg0 listen-port 51820 private-key "$tmp/$i"
+  run "$i" ip link set wg0 up
 done
 pub() { cat "$tmp/$1.pub"; }
 run h ip addr add 10.221.0.254/24 dev mesh
 for i in 1 2; do
   j=$((3-i))
+  # Unmodified hub-and-spoke fallback plus a client behind each router.
+  run "$i" sysctl -qw net.ipv4.ip_forward=1
+  run "$i" ip link add inside type veth peer name gw netns "$ns-lan$i"
+  run "$i" ip addr add "10.60.$i.1/24" dev inside
+  run "$i" ip link set inside up
+  run "lan$i" ip addr add "10.60.$i.2/24" dev gw
+  run "lan$i" ip link set gw up
+  run "lan$i" ip route add default via "10.60.$i.1"
+  run h wg set wg0 peer "$(pub "$i")" allowed-ips "10.60.$i.0/24"
+  run h ip route add "10.60.$i.0/24" dev wg0
+  run "$i" wg set wg0 peer "$(pub h)" endpoint 203.0.113.1:51820 allowed-ips "10.60.$j.0/24" persistent-keepalive 5
+  run "$i" ip route add "10.60.$j.0/24" dev wg0 metric 500
   run h wg set mesh peer "$(pub "$i")" allowed-ips "10.221.0.$i/32"
   run "$i" ip addr add "10.221.0.$i/24" dev mesh
   run "$i" wg set mesh peer "$(pub h)" endpoint 203.0.113.1:51900 allowed-ips 10.221.0.254/32 persistent-keepalive 10
-  run "$i" wg set mesh peer "$(pub "$j")" allowed-ips "10.221.0.$j/32"
+  run "$i" wg set mesh peer "$(pub "$j")" allowed-ips "10.221.0.$j/32,10.60.$j.0/24"
   run "$i" ping -nqc 1 -W 3 10.221.0.254
   cat > "$tmp/site$i.json" <<JSON
 {"VeilAgent":{"SiteId":"site$i","Token":"lab-$i","RelayUrl":"wss://203.0.113.1:8443/api/v1/stream",
- "AllowedTargets":[],"Mesh":{"Interface":"mesh","Links":[{"PublicKey":"$(pub "$j")","Probe":"10.221.0.$j"}]}}}
+ "AllowedTargets":["127.0.0.1:22"],"Mesh":{"Interface":"mesh","FallbackInterface":"wg0","Links":[{"PublicKey":"$(pub "$j")","Probe":"10.221.0.$j","Subnet":"10.60.$j.0/24"}]}}}
 JSON
 done
+
+check_lans() {
+  for i in 1 2; do
+    run "lan$i" ping -nqc 2 -W 2 "10.60.$((3-i)).2"
+  done
+}
+path_is() {
+  for i in 1 2; do
+    run "$i" ip route get "10.60.$((3-i)).2" from "10.60.$i.2" iif inside | grep -q "dev $1 " || return 1
+  done
+}
+path_is wg0
+check_lans
 
 # A short-lived lab certificate only trusted in these two Agent processes.
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/key" -out "$tmp/cert" -days 1 \
@@ -81,7 +112,7 @@ cat > "$tmp/hub.json" <<JSON
 JSON
 run h "$dotnet" "$relay/veil-relay.dll" --config "$tmp/hub.json" > "$tmp/hub.log" 2>&1 &
 for i in 1 2; do
-  run "$i" env SSL_CERT_FILE="$tmp/cert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/site$i.json" > "$tmp/$i.log" 2>&1 &
+  run "$i" env Logging__LogLevel__Default=Debug SSL_CERT_FILE="$tmp/cert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/site$i.json" > "$tmp/$i.log" 2>&1 &
 done
 wait_for() {
   for _ in {1..50}; do
@@ -97,3 +128,24 @@ for i in 1 2; do
   run "$i" ping -nqc 1 -W 1 10.221.0.254
 done
 echo 'Mesh direct and hub paths verified behind two NATs'
+
+wait_for path_is mesh
+check_lans
+echo "Both LANs selected direct routes"
+
+# Remove just the peer path. The control channel and the hub WG peer stay up.
+run h iptables -I FORWARD -p udp --dport 51900 -j DROP
+wait_for path_is wg0
+check_lans
+echo "Both LANs fell back after direct packet loss"
+run h iptables -D FORWARD -p udp --dport 51900 -j DROP
+wait_for path_is mesh
+check_lans
+
+# Control loss must revoke only the preferred routes.
+for pid in $(ip netns pids "$ns-h"); do
+  if [[ $(cat "/proc/$pid/comm") == dotnet ]]; then kill "$pid"; fi
+done
+wait_for path_is wg0
+check_lans
+echo "Control loss restored the original routes"

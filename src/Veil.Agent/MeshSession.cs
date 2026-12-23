@@ -9,6 +9,7 @@ namespace Veil.Agent;
 public sealed class MeshOptions
 {
     public string Interface { get; set; } = "";
+    public string FallbackInterface { get; set; } = "";
     public List<MeshLink> Links { get; set; } = [];
 
     public bool Valid()
@@ -19,13 +20,15 @@ public sealed class MeshOptions
             Links.All(link => WireGuard.ValidKey(link.PublicKey) && keys.Add(link.PublicKey)
                 && IPAddress.TryParse(link.Probe, out var ip)
                 && ip.AddressFamily == AddressFamily.InterNetwork && ip.ToString() == link.Probe
-                && WireGuard.ParseEndpoint(link.Probe + ":1") != null && probes.Add(link.Probe));
+                && WireGuard.ParseEndpoint(link.Probe + ":1") != null && probes.Add(link.Probe))
+            && MeshRoute.Valid(this);
     }
 }
 
 public sealed class MeshLink
 {
     public string PublicKey { get; set; } = "";
+    public string Subnet { get; set; } = "";
     public string Probe { get; set; } = "";
 }
 
@@ -46,6 +49,20 @@ internal sealed class MeshSession(MeshOptions options, ILogger log)
         Task.WhenAll(options.Links.Select((link, index) => MonitorAsync(link, index, ct)));
 
     private async Task MonitorAsync(MeshLink link, int index, CancellationToken ct)
+    {
+        var route = new MeshRoute(options, link, log);
+        try
+        {
+            await route.ApplyAsync(false, ct);
+            await ProbeLoopAsync(link, index, route, ct);
+        }
+        finally
+        {
+            await route.ApplyAsync(false, CancellationToken.None);
+        }
+    }
+
+    private async Task ProbeLoopAsync(MeshLink link, int index, MeshRoute route, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
         var health = new LinkHealth();
@@ -77,6 +94,7 @@ internal sealed class MeshSession(MeshOptions options, ILogger log)
             if (direct != lastDirect)
                 log.LogInformation("Mesh link {Index} directReady={Direct}", index, direct);
             lastDirect = direct;
+            await route.ApplyAsync(direct, ct);
         }
     }
 
@@ -84,7 +102,10 @@ internal sealed class MeshSession(MeshOptions options, ILogger log)
     {
         var device = options.Interface;
         var allowed = WireGuard.Rows(await WireGuard.RunAsync("wg", ct, "show", device, "allowed-ips"));
-        if (!allowed.TryGetValue(link.PublicKey, out var prefixes) || prefixes != link.Probe + "/32")
+        var expected = new HashSet<string> { link.Probe + "/32" };
+        if (!string.IsNullOrEmpty(link.Subnet)) expected.Add(link.Subnet);
+        if (!allowed.TryGetValue(link.PublicKey, out var prefixes) ||
+            !expected.SetEquals(prefixes.Split(new[] { ' ', '\t', ',' }, StringSplitOptions.RemoveEmptyEntries)))
             throw new InvalidDataException("Expected dedicated WireGuard probe peer");
 
         // Once connected prefer WireGuard's own roaming address over the hub mapping.
