@@ -201,10 +201,11 @@ internal sealed class AgentDataSession
                     using var udp = new UdpClient(endpoint.AddressFamily);
                     udp.Connect(endpoint);
                     await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, "udp", sessionCts.Token);
+                    // The pump resets the shorter of the configured and UDP idle timers on traffic.
                     sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
                     await DatagramPump.RunAsync(ws, path, e2eCrypto,
                         async stop => (await udp.ReceiveAsync(stop)).Buffer,
-                        (payload, stop) => udp.SendAsync(payload, stop), sessionCts.Token);
+                        (payload, stop) => udp.SendAsync(payload, stop), sessionCts.Token, _options.IdleTimeout);
                     return;
                 }
 

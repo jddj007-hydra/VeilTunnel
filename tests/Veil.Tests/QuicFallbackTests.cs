@@ -70,13 +70,10 @@ public sealed partial class ReverseRelayTests
         var target = $"127.0.0.1:{echo.Start(ct)}";
         using var pem = new TempPem(cert, key);
         var native = new NativeRelayOptions { Certificate = pem.Cert, PrivateKey = pem.Key };
-        using var reserved = new TcpListener(IPAddress.Loopback, 0);
-        reserved.Start();
-        var endpointNative = reserved.LocalEndpoint.ToString()!;
-        reserved.Stop();
-        if (scheme is "tcp" or "mixed") native.Tcp = endpointNative;
-        if (scheme == "tls") native.Tls = endpointNative;
-        if (scheme == "quic") native.Quic = endpointNative;
+        const string dynamicPort = "127.0.0.1:0";
+        if (scheme is "tcp" or "mixed") native.Tcp = dynamicPort;
+        if (scheme == "tls") native.Tls = dynamicPort;
+        if (scheme == "quic") native.Quic = dynamicPort;
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, o => { if (scheme == "wss") o.UseHttps(cert); }));
@@ -91,12 +88,15 @@ public sealed partial class ReverseRelayTests
         app.UseVeilRelay();
         await app.StartAsync(ct);
         var web = DirectModeTests.GetWsUri(app, "/api/v1/stream");
-        var uri = scheme switch
+        var uri = new UriBuilder(web) { Scheme = scheme == "wss" ? "wss" : "ws" }.Uri;
+        if (scheme is not ("ws" or "wss"))
         {
-            "ws" or "wss" => new UriBuilder(web) { Scheme = scheme }.Uri,
-            "mixed" => new Uri($"tcp://{endpointNative}"),
-            _ => new Uri($"{scheme}://{endpointNative}")
-        };
+            var service = app.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>()
+                .OfType<NativeRelayService>().Single();
+            var transport = scheme == "mixed" ? "tcp" : scheme;
+            await WaitUntilAsync(() => service.Endpoints.ContainsKey(transport), ct);
+            uri = new Uri($"{transport}://{service.Endpoints[transport]}");
+        }
         using var agent = new AgentWorker(new MutableOptionsMonitor<AgentOptions>(new()
         {
             QuicStun = agentStun ? server : null, QuicListenAddress = bind, E2eToken = "paired-test", SiteId = "lab", Token = "agent-test", RelayUrl = (scheme == "mixed" ? web : uri).ToString(), AllowedTargets = [target], Insecure = scheme is "wss" or "tls" or "quic"
@@ -110,6 +110,17 @@ public sealed partial class ReverseRelayTests
         }
         var registry = app.Services.GetRequiredService<VeilRelayRegistry>();
         await WaitUntilAsync(() => registry.OnlineAgentCount == 1, ct);
+        if (scheme == "tcp" && !agentStun && mode == "auto")
+        {
+            var unauthorized = new TunnelClient(new ClientOptions
+            {
+                Server = uri, Site = "lab", User = "test", Token = "wrong", E2eToken = "paired-test",
+                Local = "127.0.0.1:0", Remote = target, Reconnect = false
+            }, new Log(Veil.Client.LogLevel.Info));
+            Assert.False((await unauthorized.ProbeAsync(ct)).Ok);
+            Assert.Equal(0, registry.ActiveSessionCount);
+            Assert.Equal(0, echo.Accepted);
+        }
         var client = new TunnelClient(new ClientOptions
         {
             Mode = RoutePlanner.Parse(mode), ProbeIntervalSeconds = background ? 60 : 0,
@@ -142,7 +153,7 @@ public sealed partial class ReverseRelayTests
                 await AssertEchoAsync(stream, RandomNumberGenerator.GetBytes(32 * 1024), ct);
             var delta = registry.ActiveRelayBytes - before;
             if (direct) Assert.InRange(delta, 0, 128);
-            else Assert.True(delta >= 512 * 1024, $"Expected WSS forwarding, got {delta}");
+            else Assert.True(delta >= 512 * 1024, $"Expected relay forwarding, got {delta}");
             if (scheme == "quic")
             {
                 using (var second = new TcpClient())

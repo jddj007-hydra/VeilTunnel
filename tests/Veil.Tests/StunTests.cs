@@ -18,7 +18,7 @@ public class StunTests
 
     internal static UdpClient Local() => new(new IPEndPoint(IPAddress.Loopback, 0));
 
-    internal static async Task ReflectAsync(UdpClient stun, CancellationToken ct)
+    internal static async Task ReflectAsync(UdpClient stun, CancellationToken ct, bool changePort = false)
     {
         var packet = await stun.ReceiveAsync(ct);
         var reply = packet.Buffer.Concat(new byte[] { 0, 32, 0, 8, 0, 1, 0, 0, 127, 0, 0, 1 }).ToArray();
@@ -26,6 +26,7 @@ public class StunTests
         reply[3] = 12;
         reply[26] = (byte)(packet.RemoteEndPoint.Port >> 8);
         reply[27] = (byte)packet.RemoteEndPoint.Port;
+        if (changePort) reply[27] ^= 1;
         for (var i = 0; i < 6; i++) reply[26 + i] ^= reply[i < 2 ? 4 + i : 2 + i];
         await stun.SendAsync(reply, packet.RemoteEndPoint, ct);
     }

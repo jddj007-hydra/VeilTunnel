@@ -27,6 +27,7 @@ internal sealed class ClientOptions
     public string[] QuicAddresses { get; init; } = [];
     public string? QuicAddress { get; init; }
     public string? QuicStun { get; init; }
+    public string? QuicStunCompare { get; init; }
 
     public bool IsRelayMode => !string.IsNullOrWhiteSpace(Site);
 

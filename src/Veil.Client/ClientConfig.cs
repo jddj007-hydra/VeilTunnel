@@ -96,6 +96,7 @@ internal sealed class NodeConfig
     public string[] QuicAddresses { get; init; } = [];
     public string? QuicAddress { get; init; }
     public string? QuicStun { get; init; }
+    public string? QuicStunCompare { get; init; }
     public string? Local { get; init; }
     public string? Remote { get; init; }
     public bool? Reconnect { get; init; }
@@ -333,6 +334,7 @@ internal static class ConfigStore
             ProbeIntervalSeconds = node?.ProbeIntervalSeconds ?? 0,
             QuicAddress = node?.QuicAddress,
             QuicStun = node?.QuicStun,
+            QuicStunCompare = node?.QuicStunCompare,
             E2eToken = e2eToken,
             Local = local,
             Remote = remote,
@@ -427,6 +429,7 @@ internal static class ConfigStore
             ProbeIntervalSeconds = ReadInt(obj, "probeIntervalSeconds") ?? 0,
             QuicAddress = ReadString(obj, "quicAddress"),
             QuicStun = ReadString(obj, "quicStun"),
+            QuicStunCompare = ReadString(obj, "quicStunCompare"),
             E2eToken = ownE2eToken ? e2eToken : fallback?.E2eToken,
             E2eTokenFile = ownE2eToken ? e2eTokenFile : fallback?.E2eTokenFile,
             Local = local,

@@ -12,10 +12,12 @@ internal static class DatagramPump
 
     internal static async Task RunAsync(IFrameLink control, QuicPath path, VeilCrypto crypto,
         Func<CancellationToken, ValueTask<byte[]>> read,
-        Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<int>> write, CancellationToken ct)
+        Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask<int>> write, CancellationToken ct,
+        TimeSpan configuredIdle = default)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var idle = TimeSpan.FromMinutes(1);
+        var idle = configuredIdle > TimeSpan.Zero && configuredIdle < TimeSpan.FromMinutes(1)
+            ? configuredIdle : TimeSpan.FromMinutes(1);
         lifetime.CancelAfter(idle);
         var stop = lifetime.Token;
         var data = path.Data ?? control;

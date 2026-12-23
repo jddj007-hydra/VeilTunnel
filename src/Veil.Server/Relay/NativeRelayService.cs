@@ -27,6 +27,8 @@ internal sealed class NativeRelayService(
     ILogger<VeilRelayMiddleware> logger) : BackgroundService
 {
     private readonly VeilRelayMiddleware _handler = new(_ => Task.CompletedTask, options, registry, logger);
+    // Actual bindings, including dynamic ports selected atomically by the OS.
+    internal System.Collections.Concurrent.ConcurrentDictionary<string, IPEndPoint> Endpoints { get; } = new();
     private readonly HashSet<Task> _running = [];
     private SemaphoreSlim _slots = null!;
 
@@ -82,6 +84,7 @@ internal sealed class NativeRelayService(
     {
         using var listener = new TcpListener(IPEndPoint.Parse(bind));
         listener.Start(128);
+        Endpoints[cert == null ? "tcp" : "tls"] = (IPEndPoint)listener.LocalEndpoint;
         logger.LogInformation("Relay {Transport} on {Address}", cert == null ? "TCP" : "TLS", listener.LocalEndpoint);
         while (!ct.IsCancellationRequested)
         {
@@ -130,6 +133,7 @@ internal sealed class NativeRelayService(
                 }
             })
         }, ct);
+        Endpoints["quic"] = listener.LocalEndPoint;
         logger.LogInformation("Relay QUIC on {Address}", listener.LocalEndPoint);
         while (!ct.IsCancellationRequested)
         {

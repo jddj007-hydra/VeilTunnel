@@ -20,7 +20,7 @@ public sealed class AgentOptions
     /// <summary>Set false to pause outbound connection without uninstalling the service.</summary>
     public bool Enabled { get; set; } = true;
 
-    /// <summary>Public Relay WebSocket URL (e.g. wss://relay.example.com/api/v1/stream).</summary>
+    /// <summary>Relay endpoint, e.g. wss://relay.example.com/api/v1/stream or tls://relay.example.com:8445.</summary>
     public string RelayUrl { get; set; } = string.Empty;
 
     /// <summary>Site ID registered on Veil.Relay (e.g. "site-01").</summary>

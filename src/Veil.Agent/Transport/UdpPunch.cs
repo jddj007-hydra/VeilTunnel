@@ -40,7 +40,20 @@ internal sealed class UdpPunch : IDisposable
         finally { path?.Dispose(); }
     }
 
-    // The one-use ticket stays inside the sealed WSS exchange and authenticated QUIC
+    // Compare observations only. The second server can never select a peer or replace Mapped.
+    internal async Task<string> CompareAsync(IPEndPoint other, CancellationToken ct)
+    {
+        if (other.Equals(_server)) return "unknown";
+        try
+        {
+            var observed = await StunBinding.DiscoverAsync(External, other, ct);
+            if (observed == null || !StunBinding.Allowed(observed, other, _loopbackRelay)) return "unknown";
+            return observed.Equals(Mapped) ? "same" : "different";
+        }
+        catch (SocketException) when (!ct.IsCancellationRequested) { return "unknown"; }
+    }
+
+    // The one-use ticket stays inside the sealed relay exchange and authenticated QUIC
     // stream. Only role-specific proofs are visible on UDP. Never echo arbitrary bytes.
     internal async Task<bool> ProbeAsync(IPEndPoint peer, byte[] ticket, bool agent, CancellationToken ct)
     {

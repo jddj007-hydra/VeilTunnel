@@ -45,6 +45,10 @@ internal sealed class QuicPath : IAsyncDisposable
         return _udp?.Mapped.ToString();
     }
 
+    public Task<string> CompareMappingAsync(string? stun, CancellationToken ct) =>
+        _udp != null && StunBinding.Server(stun) is { } other
+            ? _udp.CompareAsync(other, ct) : Task.FromResult("unknown");
+
     // Both the pin and the one-use ticket travel ONLY in the authenticated E2E session
     // that contains Open. There is no user/target selector on the UDP listener.
     public async Task OfferAsync(string bindAddress, IFrameLink control, VeilCrypto crypto, CancellationToken ct,

@@ -224,7 +224,7 @@ internal sealed partial class TunnelClient
                 try
                 {
                     using var setup = CancellationTokenSource.CreateLinkedTokenSource(appCt);
-                    if (_opt.IsRelayMode && (_opt.QuicAddress != null || _opt.QuicStun != null))
+                    if (_opt.IsRelayMode)
                         setup.CancelAfter(TimeSpan.FromSeconds(Math.Max(_opt.ConnectTimeout.TotalSeconds * 2, 20)));
                     var est = await EstablishTunnelAsync(ws, setup.Token, path).ConfigureAwait(false);
                     if (!est.Ok)
@@ -371,6 +371,11 @@ internal sealed partial class TunnelClient
             var mapped = candidate == "stun"
                 ? await path!.DiscoverAsync(_opt.QuicStun, e2eToken, _opt.Server, _opt.Insecure, ct)
                 : null;
+            if (probe && candidate == "stun" && _opt.QuicStunCompare != null)
+            {
+                var observation = await path!.CompareMappingAsync(_opt.QuicStunCompare, ct);
+                _log.Debug($"UDP mapping across STUN endpoints: {observation}");
+            }
             if (strict && !requestDirect && mapped == null)
             {
                 crypto.Dispose();
