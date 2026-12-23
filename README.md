@@ -1,5 +1,7 @@
 # Veil
 
+> 实验功能：[Linux WireGuard 直连与中继回退](docs/mesh.md)。默认关闭，保留原有 A–D 模式。
+
 轻量级 .NET WebSocket ↔ TCP 隧道。
 
 - **Server（NuGet：`Veil.Server`）**：可嵌入 ASP.NET Core 的 Middleware / Endpoint（正向隧道 + 反向中继）  

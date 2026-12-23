@@ -111,9 +111,11 @@ cat > "$tmp/hub.json" <<JSON
  {"Id":"site2","Token":"lab-2","WgPublicKey":"$(pub 2)"}],"Mesh":{"Interface":"mesh","Pairs":[{"A":"site1","B":"site2"}]}}}
 JSON
 run h "$dotnet" "$relay/veil-relay.dll" --config "$tmp/hub.json" > "$tmp/hub.log" 2>&1 &
-for i in 1 2; do
-  run "$i" env Logging__LogLevel__Default=Debug SSL_CERT_FILE="$tmp/cert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/site$i.json" > "$tmp/$i.log" 2>&1 &
-done
+start_agent() {
+  run "$1" env Logging__LogLevel__Default=Debug SSL_CERT_FILE="$tmp/cert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/site$1.json" >> "$tmp/$1.log" 2>&1 &
+}
+start_agent 1
+start_agent 2
 wait_for() {
   for _ in {1..50}; do
     if "$@"; then return 0; fi
@@ -130,8 +132,11 @@ done
 echo 'Mesh direct and hub paths verified behind two NATs'
 
 wait_for path_is mesh
+# Prove neither LAN needs the forwarding service on the WireGuard hub.
+run h iptables -I FORWARD -i wg0 -j DROP
 check_lans
-echo "Both LANs selected direct routes"
+run h iptables -D FORWARD -i wg0 -j DROP
+echo "Both LANs selected direct routes with hub WG forwarding blocked"
 
 # Remove just the peer path. The control channel and the hub WG peer stay up.
 run h iptables -I FORWARD -p udp --dport 51900 -j DROP
@@ -141,6 +146,19 @@ echo "Both LANs fell back after direct packet loss"
 run h iptables -D FORWARD -p udp --dport 51900 -j DROP
 wait_for path_is mesh
 check_lans
+
+# Simulate a systemd ExecStopPost on a killed agent, then restart it.
+agent_pid=$(ip netns pids "$ns-1" | while read -r pid; do
+  if [[ $(cat "/proc/$pid/comm") == dotnet ]]; then echo "$pid"; fi
+done)
+[[ "$agent_pid" =~ ^[0-9]+$ ]]
+kill -KILL "$agent_pid"
+run 1 ip -4 route del 10.60.2.0/24 dev mesh metric 42 proto 242
+run 1 ip route get 10.60.2.2 from 10.60.1.2 iif inside | grep -q 'dev wg0 '
+start_agent 1
+wait_for path_is mesh
+check_lans
+echo "Verified cleanup hook and recovery after SIGKILL"
 
 # Control loss must revoke only the preferred routes.
 for pid in $(ip netns pids "$ns-h"); do
