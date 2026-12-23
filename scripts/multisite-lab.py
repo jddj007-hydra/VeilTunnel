@@ -21,7 +21,7 @@ primary = f"tcp://{ip['r']}:18901"
 
 def run(s, *cmd, check=True):
     return sp.run(["ip", "netns", "exec", ns[s], *cmd], check=check,
-                  capture_output=True, text=True, timeout=8)
+                  stdout=sp.PIPE, text=True, timeout=8)
 
 
 def wait(test, message, limit=45):
@@ -64,9 +64,9 @@ def setup():
     run("r", "ip", "addr", "add", ip["r"] + "/24", "dev", "br0")
     run("r", "ip", "link", "set", "br0", "up")
     for s in sites:
-        run("r", "ip", "link", "add", s, "type", "veth", "peer", "name", "wan", "netns", ns[s])
-        run("r", "ip", "link", "set", s, "master", "br0")
-        run("r", "ip", "link", "set", s, "up")
+        run("r", "ip", "link", "add", "dev", "port" + s, "type", "veth", "peer", "name", "wan", "netns", ns[s])
+        run("r", "ip", "link", "set", "dev", "port" + s, "master", "br0")
+        run("r", "ip", "link", "set", "dev", "port" + s, "up")
         run(s, "ip", "addr", "add", ip[s] + "/24", "dev", "wan")
         run(s, "ip", "link", "set", "wan", "up")
         run(s, "ip", "addr", "add", lan[s] + "/32", "dev", "lo")
