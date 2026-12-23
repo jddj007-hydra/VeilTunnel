@@ -3,7 +3,7 @@ on:
   push:
     branches: [feat/veilnet-gateways]
   pull_request:
-    branches: [main, feat/veilnet, feat/veilnet-gateways]
+    branches: [main, feat/veilnet, feat/veilnet-gateways, feat/veilnet-multisite]
   workflow_dispatch:
 permissions:
   contents: read

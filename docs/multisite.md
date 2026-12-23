@@ -43,7 +43,7 @@ Agent 并行注册，重试各自独立，共享 MaxSessions。每个 Client 节
 
 - 日志 pairMs 是整次配对耗时，包含建连和端到端确认。ewmaMs 采用 70% 历史值与 30% 新值。该值不代表公网 ping 或吞吐。重建时优先选择探通且近期未断开的低延迟路径。异常断开的路径降低优先级两轮。
 - 自动重连时每 30 秒测量一次。当前中继连续两轮失败且另有通过验证的候选才主动重建。明确断线会直接进入重连退避。不会因几毫秒优势频繁迁移。若原中继恢复且现有连接健康，保留现有连接。
-- direct-only 只允许直连业务，relay-only 只走中继，auto 优先打洞。即使已直连，授权仍依赖中继。中继失效后要在可用节点重新授权，TUN 和路由会重建，现有 TCP 可能断开。
+- direct-only 只允许直连业务，relay-only 只走中继，auto 优先打洞。即使已直连，授权仍依赖中继。中继失效后要在可用节点重新授权，默认会重建 TUN 和路由，可[设置短时保留](operations.md#切换与性能)。现有 TCP 仍可能断开。
 
 ## Linux systemd 试运行
 
@@ -59,7 +59,7 @@ journalctl -u "$unit" -n 80
 ip -4 route show
 ```
 
-如同名服务已存在，先核对已有部署，避免启动错误版本。检查日志的 selected relay、active via、healthy、queueFull、deviceBusy。先从两端分别 ping 三对虚拟地址，确认每条路由只出现一次，再从授权 LAN 测试。验证一台 Relay 下线及恢复，限制在隔离实验环境。确认后再按需启用开机启动。OpenWrt 现有 procd 安装模板仍针对单对端，以上模板只用于 systemd。
+如同名服务已存在，先核对已有部署，避免启动错误版本。检查日志的 selected relay、active via、healthy、queueFull、deviceBusy。先从两端分别 ping 三对虚拟地址，确认每条路由只出现一次，再从授权 LAN 测试。验证一台 Relay 下线及恢复，限制在隔离实验环境。确认后再按需启用开机启动。以上单元仅适用于 systemd。OpenWrt 的 procd 模板也支持多对端预检和 Client up，见[运维指南](operations.md)。
 
 撤回时先保留 WG 管理访问，停止并禁用试运行的服务，检查 TUN 和路由已消失，再撤回手工配置的转发和防火墙规则，恢复原配置、程序和服务。最后从两台 Relay 移除不再使用的试运行授权。
 

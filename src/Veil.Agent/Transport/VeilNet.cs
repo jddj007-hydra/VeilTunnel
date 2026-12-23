@@ -16,6 +16,9 @@ public sealed class VeilNetOptions
     public string[] LocalSubnets { get; set; } = [];
     public string[] RemoteSubnets { get; set; } = [];
     public int Mtu { get; set; } = 1120;
+    public int SendQueueCapacity { get; set; } = 128;
+    public int InterfaceHoldSeconds { get; set; }
+    internal DeviceSlot Slot { get; } = new();
     public bool DynamicRoutes { get; set; }
     public bool Datagrams { get; set; }
 }
@@ -52,6 +55,7 @@ internal sealed class VeilNetPlan
     private readonly string _name, _address;
     private readonly string[] _routes;
     internal int Mtu { get; }
+    internal int SendQueueCapacity { get; }
     internal string Contract { get; }
     internal string Expected { get; }
     private readonly VeilNetOptions _policy;
@@ -83,7 +87,7 @@ internal sealed class VeilNetPlan
             {
                 Interface = _name, Address = _address, Peer = _policy.Peer, Mtu = Mtu,
                 LocalSubnets = _policy.LocalSubnets, RemoteSubnets = exports,
-                Datagrams = _policy.Datagrams, DynamicRoutes = true
+                SendQueueCapacity = SendQueueCapacity, Datagrams = _policy.Datagrams, DynamicRoutes = true
             });
         }
         catch (ArgumentException) { return null; }
@@ -111,6 +115,11 @@ internal sealed class VeilNetPlan
 
     internal VeilNetPlan(VeilNetOptions o)
     {
+        if (o.InterfaceHoldSeconds is < 0 or > 30)
+            throw new ArgumentException("InterfaceHoldSeconds must be 0..30");
+        if (o.SendQueueCapacity is < 8 or > 512)
+            throw new ArgumentException("SendQueueCapacity must be 8..512");
+        SendQueueCapacity = o.SendQueueCapacity;
         _policy = o;
         InterfaceCommand.CheckName(o.Interface);
         if (o.Mtu is < 576 or > 1150 || o.LocalSubnets is not { Length: <= 16 } ||

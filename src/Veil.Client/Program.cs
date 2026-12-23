@@ -9,6 +9,15 @@ internal static class App
         ServiceManager.ApplyIoRedirect();
         ServiceManager.RegisterShutdownSignals();
 
+        if (args is ["net-check" or "net-status", "--config", var file])
+            return Veil.Client.Core.GatewayCheck.Run(args[0], file, () =>
+                ConfigStore.Load(file).SelectForUp([]).Select(node =>
+                {
+                    var opt = ConfigStore.ToOptions(node, new CliState());
+                    _ = new TunnelClient(opt, new Log(LogLevel.Error));
+                    return opt.VeilNet ?? throw new ArgumentException();
+                }).ToArray());
+
         var asConfigCmd = InvokedAs("veil_c");
 
         // Allow both `veil client ...` and `veil ...`
@@ -240,6 +249,8 @@ Config mode (recommended):
   veil_c down                 stop the detached "up" process
   veil_c status [name]        per-node state (--json for scripts)
   veil_c list                 list nodes
+  veil net-check --config PATH    validate enabled network nodes and dependencies
+  veil net-status --config PATH   also inspect interface addresses
   veil_c init                 write example config
   veil_c service install up   start "veil up" at login (systemd user unit / Windows task)
 
