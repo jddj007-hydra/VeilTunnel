@@ -186,7 +186,7 @@ internal sealed class TunnelClient
                 try
                 {
                     using var setup = CancellationTokenSource.CreateLinkedTokenSource(appCt);
-                    if (_opt.IsRelayMode && _opt.QuicAddress != null)
+                    if (_opt.IsRelayMode && (_opt.QuicAddress != null || _opt.QuicStun != null))
                         setup.CancelAfter(TimeSpan.FromSeconds(Math.Max(_opt.ConnectTimeout.TotalSeconds * 2, 20)));
                     var est = await EstablishTunnelAsync(ws, setup.Token, path).ConfigureAwait(false);
                     if (!est.Ok)
@@ -322,7 +322,10 @@ internal sealed class TunnelClient
 
             var requestDirect = path != null && _opt.IsRelayMode &&
                 QuicPath.CanAttempt(_opt.QuicAddress, e2eToken, _opt.Server, _opt.Insecure);
-            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect));
+            var mapped = path != null && _opt.IsRelayMode && _opt.QuicAddress == null
+                ? await path.DiscoverAsync(_opt.QuicStun, e2eToken, _opt.Server, _opt.Insecure, ct)
+                : null;
+            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect, mapped));
             await ws.SendAsync(sealedOpen, WebSocketMessageType.Binary, true, ct).ConfigureAwait(false);
 
             var plainBuf = new byte[4096];
@@ -332,6 +335,11 @@ internal sealed class TunnelClient
                 await path!.ChooseAsync(_opt.QuicAddress!, plainBuf.AsMemory(0, statusLen), ws, crypto, ct);
                 if (path.Data == null) _log.Info("QUIC unavailable; using the paired WSS tunnel");
                 statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
+            }
+            else if (mapped != null)
+            {
+                // Older Agent or no viable candidate. Release the STUN socket immediately.
+                await path!.DisposeAsync();
             }
             if (statusLen <= 0)
             {

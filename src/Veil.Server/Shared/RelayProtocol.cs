@@ -62,6 +62,8 @@ internal static class RelayProtocol
     {
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         public int Quic { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? UdpEndpoint { get; set; }
         public string T { get; set; } = string.Empty;
     }
 
@@ -104,8 +106,8 @@ internal static class RelayProtocol
         public string Msg { get; set; } = string.Empty;
     }
 
-    public static byte[] EncodeOpen(string target, bool quic = false)
-        => EncodeJsonFrame(MsgOpen, new OpenRequest { T = target, Quic = quic ? 1 : 0 });
+    public static byte[] EncodeOpen(string target, bool quic = false, string? udpEndpoint = null)
+        => EncodeJsonFrame(MsgOpen, new OpenRequest { T = target, Quic = udpEndpoint != null ? 2 : quic ? 1 : 0, UdpEndpoint = udpEndpoint });
 
     public static bool TryDecodeOpen(ReadOnlySpan<byte> data, out OpenRequest? req, out string? error)
     {

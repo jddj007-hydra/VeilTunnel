@@ -24,6 +24,7 @@ internal sealed class QuicPath : IAsyncDisposable
     private const int AttemptMs = 1500;
     private sealed record Offer(string Address, int Port, byte[] Pin, byte[] Ticket);
 
+    private UdpPunch? _udp;
     private QuicConnection? _connection;
     private QuicStream? _stream;
     public WebSocket? Data { get; private set; }
@@ -34,6 +35,14 @@ internal sealed class QuicPath : IAsyncDisposable
         !string.IsNullOrWhiteSpace(token) && relay.Scheme == "wss" && (!insecure || relay.IsLoopback)
         && IPAddress.TryParse(address, out var ip) && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any)
         && !ip.IsIPv6Multicast && Supported;
+
+    public async Task<string?> DiscoverAsync(string? stun, string? token, Uri relay, bool insecure, CancellationToken ct)
+    {
+        if (StunBinding.Server(stun) is not { } server || string.IsNullOrWhiteSpace(token) ||
+            relay.Scheme != "wss" || (insecure && !relay.IsLoopback) || !Supported) return null;
+        _udp = await UdpPunch.CreateAsync(server, relay.IsLoopback, ct);
+        return _udp?.Mapped.ToString();
+    }
 
     // Both the pin and the one-use ticket travel ONLY in the authenticated E2E session
     // that contains Open. There is no user/target selector on the UDP listener.
@@ -222,7 +231,12 @@ internal sealed class QuicPath : IAsyncDisposable
         }
         finally
         {
-            if (connection != null) await connection.DisposeAsync();
+            try { if (connection != null) await connection.DisposeAsync(); }
+            finally
+            {
+                _udp?.Dispose();
+                _udp = null;
+            }
         }
     }
 }
