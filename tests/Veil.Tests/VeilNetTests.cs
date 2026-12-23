@@ -1,4 +1,7 @@
 using Veil.Client.Core;
+using Veil.Server.Relay;
+using System.Net;
+using System.Net.Sockets;
 using Xunit;
 
 namespace Veil.Tests;
@@ -26,6 +29,28 @@ public class VeilNetTests
         cfg.Mtu--;
         Assert.NotEqual(local.Expected, new VeilNetPlan(cfg).Contract);
         Assert.False(local.Allows(Convert.FromHexString("450000140000000040010000c0a80302c0a80102"), true));
+    }
+
+    [Fact]
+    public void SiteAndUserMustBothGrantTheNetwork()
+    {
+        const string network = "net://office";
+        var config = new VeilRelayOptions
+        {
+            Users = [new() { Name = "tester", Token = "token", AllowedTargets = [network], AllowedSites = ["office"] }],
+            Sites = [new() { Id = "office", Token = "site" }]
+        };
+        var challenge = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var proof = RelayProtocol.ComputeClientProof("token", "tester", "office", network, challenge);
+        bool CanConnect() => VeilRelayAuth.AuthenticateAndAuthorizeClient(config, "tester", "office",
+            network, challenge, proof, DateTimeOffset.UtcNow).Ok;
+        Assert.False(CanConnect());
+        config.Sites[0].AllowedTargets = ["*"];
+        Assert.False(CanConnect());
+        config.Sites[0].AllowedTargets = [network];
+        Assert.True(CanConnect());
+        config.Users[0].AllowedTargets = ["*"];
+        Assert.False(CanConnect());
     }
 
     [Theory]
@@ -113,6 +138,28 @@ public class VeilNetTests
         using (var dev = await plan.OpenAsync(default))
         {
             await Assert.ThrowsAsync<IOException>(() => plan.OpenAsync(default));
+            // Read a real UDP/IP packet from the driver and inject its echo.
+            // Swapping both endpoints preserves IPv4 and UDP checksums.
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var address = IPAddress.Parse(cfg.Address);
+            var peer = IPAddress.Parse(cfg.Peer);
+            using var udp = new UdpClient(AddressFamily.InterNetwork);
+            udp.Connect(peer, 38651);
+            byte[] payload = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            var packet = new byte[65535];
+            int n;
+            await udp.SendAsync(payload, deadline.Token);
+            do
+            {
+                n = dev.Read(packet, deadline.Token);
+            } while (n != 60 || packet[9] != 17 || !packet.AsSpan(28, 32).SequenceEqual(payload));
+            Assert.True(plan.Allows(packet.AsSpan(0, n), false));
+            Assert.Equal(address, new IPAddress(packet.AsSpan(12, 4)));
+            for (int i = 0; i < 4; i++) (packet[12+i], packet[16+i]) = (packet[16+i], packet[12+i]);
+            for (int i = 0; i < 2; i++) (packet[20+i], packet[22+i]) = (packet[22+i], packet[20+i]);
+            Assert.True(plan.Allows(packet.AsSpan(0, n), true));
+            Assert.True(dev.Write(packet, n));
+            Assert.Equal(payload, (await udp.ReceiveAsync(deadline.Token)).Buffer);
             using var stop = new CancellationTokenSource(500);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Run(() =>
             {

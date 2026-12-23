@@ -123,7 +123,7 @@ internal static class VeilRelayAuth
         if (!TargetMatcher.IsAllowed(trimmedTarget, matchedUser.AllowedTargets, allowWildcardStar: true))
             return new(null, null, string.Empty, RelayProtocol.StatusForbidden, $"target '{trimmedTarget}' not allowed for user");
 
-        if (site.AllowedTargets is { Count: > 0 } &&
+        if ((network || site.AllowedTargets is { Count: > 0 }) &&
             !TargetMatcher.IsAllowed(trimmedTarget, site.AllowedTargets, allowWildcardStar: true))
             return new(null, null, string.Empty, RelayProtocol.StatusForbidden, $"target '{trimmedTarget}' not allowed for site");
 

@@ -103,7 +103,10 @@ internal sealed class VeilNetPlan
                 var raw = a.Address.GetAddressBytes();
                 if (raw.Length != 4) continue;
                 uint ip = BinaryPrimitives.ReadUInt32BigEndian(raw);
-                if (_local[0].Matches(ip) || _remote.Any(r => r.Matches(ip)))
+                var mask = a.PrefixLength == 0 ? 0 : uint.MaxValue << (32 - a.PrefixLength);
+                var connected = new Prefix(ip & mask, mask);
+                if (connected.Matches(_local[0].Network) ||
+                    _remote.Any(r => r.Matches(ip) || connected.Matches(r.Network)))
                     throw new IOException("VeilNet conflicts with an existing local IPv4 address");
             }
         }
