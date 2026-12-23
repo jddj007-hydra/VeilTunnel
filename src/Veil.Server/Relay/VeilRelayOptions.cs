@@ -53,8 +53,10 @@ public sealed class VeilRelayOptions
 
 public sealed class RelaySiteOptions
 {
-    /// <summary>Unique site identifier (e.g. "zhihui-01").</summary>
+    /// <summary>Optional public key observed on the hub Mesh interface.</summary>
     public string WgPublicKey { get; set; } = string.Empty;
+
+    /// <summary>Unique site identifier (e.g. "zhihui-01").</summary>
     public string Id { get; set; } = string.Empty;
 
     /// <summary>Optional human-friendly display name for status output.</summary>

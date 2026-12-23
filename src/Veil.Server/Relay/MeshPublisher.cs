@@ -27,17 +27,12 @@ internal sealed class MeshPublisher(IOptionsMonitor<VeilRelayOptions> options,
     {
         var result = new Dictionary<string, List<RelayProtocol.Candidate>>(StringComparer.OrdinalIgnoreCase);
         if (config.Mesh is not { } hub) return result;
+        Validate(config);
         var sites = config.Sites.ToDictionary(s => s.Id.Trim(), StringComparer.OrdinalIgnoreCase);
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var site in sites.Values.Where(s => !string.IsNullOrEmpty(s.WgPublicKey)))
-            if (!WireGuard.ValidKey(site.WgPublicKey) || !keys.Add(site.WgPublicKey))
-                throw new InvalidDataException("Duplicate or invalid site key");
-
         foreach (var pair in hub.Pairs)
         {
-            if (!sites.TryGetValue(pair.A, out var a) || !sites.TryGetValue(pair.B, out var b)
-                || a == b || a.WgPublicKey.Length == 0 || b.WgPublicKey.Length == 0)
-                throw new InvalidDataException("Invalid mesh pairing");
+            var a = sites[pair.A];
+            var b = sites[pair.B];
             if (!a.Enabled || !b.Enabled) continue;
             Add(a, b);
             Add(b, a);
@@ -48,10 +43,38 @@ internal sealed class MeshPublisher(IOptionsMonitor<VeilRelayOptions> options,
         {
             if (!peers.TryGetValue(remote.WgPublicKey, out var record) || record.State(now) != "fresh") return;
             if (!result.TryGetValue(site.Id.Trim(), out var list)) result[site.Id.Trim()] = list = [];
-            if (list.Count >= 32 || list.Any(p => p.Key == remote.WgPublicKey))
-                throw new InvalidDataException("Duplicate or excessive mesh pairing");
             list.Add(new(remote.WgPublicKey, record.Endpoint!.ToString(), Math.Min(now + 18, record.Handshake + 180)));
         }
+    }
+
+    internal static void Validate(VeilRelayOptions config)
+    {
+        if (config.Mesh is not { } hub) return;
+        if (!WireGuard.ValidDevice(hub.Interface)) throw new InvalidDataException("Invalid WG device");
+        var sites = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var site in config.Sites)
+        {
+            if (string.IsNullOrWhiteSpace(site.Id) || !ids.Add(site.Id.Trim()))
+                throw new InvalidDataException("Missing or duplicate site ID");
+            if (string.IsNullOrEmpty(site.WgPublicKey)) continue;
+            if (!WireGuard.ValidKey(site.WgPublicKey) || !keys.Add(site.WgPublicKey))
+                throw new InvalidDataException("Duplicate or invalid site key");
+            sites.Add(site.Id.Trim(), new(StringComparer.OrdinalIgnoreCase));
+        }
+        foreach (var pair in hub.Pairs)
+        {
+            if (!sites.TryGetValue(pair.A, out var a) || !sites.TryGetValue(pair.B, out var b)
+                || a == b || !a.Add(pair.B) || !b.Add(pair.A) || a.Count > 32 || b.Count > 32)
+                throw new InvalidDataException("Unknown, duplicate, self or excessive mesh pairing");
+        }
+    }
+
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        Validate(options.CurrentValue);
+        return base.StartAsync(cancellationToken);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -63,6 +86,7 @@ internal sealed class MeshPublisher(IOptionsMonitor<VeilRelayOptions> options,
             if (config.Mesh is not { } hub) continue;
             try
             {
+                Validate(config);
                 var peers = await WireGuard.ReadAsync(hub.Interface, stoppingToken);
                 var leases = Select(config, peers, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
                 await Parallel.ForEachAsync(leases, stoppingToken, async (entry, ct) =>
