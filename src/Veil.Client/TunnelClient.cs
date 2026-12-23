@@ -24,6 +24,14 @@ internal sealed partial class TunnelClient
     {
         _opt = opt;
         _routes = new RoutePlanner(opt);
+        if (TargetMatcher.IsNetwork(opt.Remote))
+        {
+            if (!TargetMatcher.ValidNetwork(opt.Remote) || opt.VeilNet == null || !opt.IsRelayMode ||
+                string.IsNullOrWhiteSpace(opt.E2eToken) || opt.Insecure)
+                throw new ArgumentException("VeilNet requires net://name, site, E2E key, verified transport and veilNet config");
+            _network = new VeilNetPlan(opt.VeilNet);
+        }
+        else if (opt.VeilNet != null) throw new ArgumentException("veilNet requires net://name");
         _log = log;
     }
 
@@ -127,6 +135,7 @@ internal sealed partial class TunnelClient
 
     public async Task RunAsync(CancellationToken ct)
     {
+        if (_network != null) { await RunNetworkAsync(ct); return; }
         Listen();
         if (_udpListener != null) { await RunUdpAsync(ct); return; }
         var listener = _listener!;
@@ -363,11 +372,13 @@ internal sealed partial class TunnelClient
 
             var strict = _opt.IsRelayMode && (_routes.Strict || probe);
             var tryDirect = path != null && _opt.IsRelayMode &&
-                (probe || _routes.TryDirect(System.Diagnostics.Stopwatch.GetElapsedTime(started)));
+                (probe || (_network != null && _opt.Mode == RouteMode.Auto) || _routes.TryDirect(System.Diagnostics.Stopwatch.GetElapsedTime(started)));
             var candidate = tryDirect ? _routes.Current : null;
+            bool datagrams = path != null && _network != null && _opt.VeilNet!.Datagrams && QuicDatagramLink.Available;
+            if (path != null) path.UseDatagrams = datagrams;
             var requestDirect = candidate == "ipv6"
-                ? QuicPath.Supported && RelayPolicy.CanCoordinate(_opt.Server, e2eToken, _opt.Insecure)
-                : candidate != null && QuicPath.CanAttempt(candidate, e2eToken, _opt.Server, _opt.Insecure);
+                ? (datagrams || QuicPath.Supported) && RelayPolicy.CanCoordinate(_opt.Server, e2eToken, _opt.Insecure)
+                : candidate != null && QuicPath.CanAttempt(candidate, e2eToken, _opt.Server, _opt.Insecure, datagrams);
             var mapped = candidate == "stun"
                 ? await path!.DiscoverAsync(_opt.QuicStun, e2eToken, _opt.Server, _opt.Insecure, ct)
                 : null;
@@ -382,7 +393,8 @@ internal sealed partial class TunnelClient
                 _routes.Record(candidate, false);
                 return EstablishResult.Fail("direct-only requires a viable QUIC candidate", permanent: true);
             }
-            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect, mapped, strict, probe, requestDirect ? candidate : null));
+            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect, mapped, strict, probe,
+                requestDirect ? candidate : null, _network?.Contract, datagrams));
             await ws.SendAsync(sealedOpen, true, ct).ConfigureAwait(false);
 
             var plainBuf = new byte[4096];
@@ -432,6 +444,8 @@ internal sealed partial class TunnelClient
                 return EstablishResult.Fail(detail, permanent: perm);
             }
 
+            if (_network != null && !probe && msg != "veilnet/1")
+                throw new IOException("Agent did not confirm VeilNet");
             if (strict && path?.Data == null)
             {
                 crypto.Dispose();

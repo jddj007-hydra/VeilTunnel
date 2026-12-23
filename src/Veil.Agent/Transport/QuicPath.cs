@@ -22,7 +22,8 @@ internal sealed class QuicPath : IAsyncDisposable
     internal const byte OfferType = 0x41;
     private const byte SelectType = 0x42;
     private const int AttemptMs = 1500;
-    private sealed record Offer(string Address, int Port, byte[] Pin, byte[] Ticket, bool Punch = false);
+    private sealed record Offer(string Address, int Port, byte[] Pin, byte[] Ticket, bool Punch = false, bool Datagram = false);
+    internal bool UseDatagrams { get; set; }
 
     private LocalQuicBridge? _bridge;
     private UdpPunch? _udp;
@@ -33,14 +34,14 @@ internal sealed class QuicPath : IAsyncDisposable
     public bool Negotiated { get; private set; }
     public static bool Supported => QuicConnection.IsSupported && QuicListener.IsSupported;
 
-    public static bool CanAttempt(string? address, string? token, Uri relay, bool insecure) =>
+    public static bool CanAttempt(string? address, string? token, Uri relay, bool insecure, bool datagram = false) =>
         RelayPolicy.CanCoordinate(relay, token, insecure)
         && IPAddress.TryParse(address, out var ip) && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any)
-        && !ip.IsIPv6Multicast && Supported;
+        && !ip.IsIPv6Multicast && (datagram || Supported);
 
     public async Task<string?> DiscoverAsync(string? stun, string? token, Uri relay, bool insecure, CancellationToken ct)
     {
-        if (StunBinding.Server(stun) is not { } server || !RelayPolicy.CanCoordinate(relay, token, insecure) || !Supported) return null;
+        if (StunBinding.Server(stun) is not { } server || !RelayPolicy.CanCoordinate(relay, token, insecure) || (!UseDatagrams && !Supported)) return null;
         _udp = await UdpPunch.CreateAsync(server, relay.IsLoopback, ct);
         return _udp?.Mapped.ToString();
     }
@@ -54,6 +55,11 @@ internal sealed class QuicPath : IAsyncDisposable
     public async Task OfferAsync(string bindAddress, IFrameLink control, VeilCrypto crypto, CancellationToken ct,
         IPEndPoint? peer = null)
     {
+        if (UseDatagrams)
+        {
+            await OfferDatagramsAsync(bindAddress, control, crypto, ct, peer);
+            return;
+        }
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=veil-session", key, HashAlgorithmName.SHA256);
         using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5));
@@ -90,6 +96,47 @@ internal sealed class QuicPath : IAsyncDisposable
         var endpoint = _udp?.Mapped ?? listener.LocalEndPoint;
         var offer = new Offer(endpoint.Address.ToString(), endpoint.Port, cert.GetCertHash(HashAlgorithmName.SHA256),
             RandomNumberGenerator.GetBytes(32), _udp != null);
+        await DecideAsync(offer, control, crypto, ct, stop => AcceptAsync(listener, offer.Ticket, peer, stop));
+    }
+
+    private async Task OfferDatagramsAsync(string bindAddress, IFrameLink control, VeilCrypto crypto,
+        CancellationToken ct, IPEndPoint? peer)
+    {
+        QuicDatagramLink? helper = null;
+        var ticket = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            var ip = IPAddress.Parse(bindAddress);
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            setup.CancelAfter(TimeSpan.FromSeconds(3));
+            helper = new QuicDatagramLink(true, new IPEndPoint(ip, 0));
+            var (port, pin) = await helper.ListenAsync(ticket, setup.Token);
+            var endpoint = _udp?.Mapped ?? new IPEndPoint(ip, port);
+            var offer = new Offer(endpoint.Address.ToString(), endpoint.Port, pin, ticket, peer != null, true);
+            await DecideAsync(offer, control, crypto, ct, async stop =>
+            {
+                if (peer != null)
+                {
+                    if (!await _udp!.ProbeAsync(peer, ticket, true, stop)) return;
+                    _bridge = new LocalQuicBridge(_udp.External, new IPEndPoint(ip, port));
+                }
+                await helper.ConfirmAsync(null, null, stop);
+                Data = helper;
+                helper = null;
+            });
+        }
+        catch (Exception ex) when (!Negotiated && !ct.IsCancellationRequested &&
+            ex is IOException or System.ComponentModel.Win32Exception or OperationCanceledException) { }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(ticket);
+            if (helper != null) await helper.DisposeAsync();
+        }
+    }
+
+    private async Task DecideAsync(Offer offer, IFrameLink control, VeilCrypto crypto, CancellationToken ct,
+        Func<CancellationToken, Task> acceptConnection)
+    {
         Negotiated = true;
         using var decision = CancellationTokenSource.CreateLinkedTokenSource(ct);
         decision.CancelAfter(TimeSpan.FromSeconds(5));
@@ -97,15 +144,16 @@ internal sealed class QuicPath : IAsyncDisposable
         var choice = new byte[128];
         var readChoice = FrameIo.ReceiveBinaryMessageAsync(control, choice, decision.Token);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(decision.Token);
-        attempt.CancelAfter(peer == null ? AttemptMs : 3600);
-        var accept = AcceptAsync(listener, offer.Ticket, peer, attempt.Token);
+        attempt.CancelAfter(offer.Punch ? 3600 : AttemptMs + 400);
+        var accept = acceptConnection(attempt.Token);
         try
         {
-            if (await Task.WhenAny(readChoice, accept) == readChoice) attempt.Cancel();
+            if (await Task.WhenAny(readChoice, accept) == readChoice && !offer.Datagram) attempt.Cancel();
             try { await accept; }
             catch (OperationCanceledException) when (!decision.IsCancellationRequested) { }
             catch (QuicException ex) when (IsNetworkFailure(ex)) { }
-            catch (SocketException) when (peer != null) { }
+            catch (SocketException) when (offer.Punch) { }
+            catch (IOException) when (offer.Datagram) { }
             var length = await readChoice;
             var plain = new byte[128];
             if (crypto.Open(choice.AsSpan(0, length), plain) != 2 || plain[0] != SelectType || plain[1] > 1)
@@ -150,7 +198,7 @@ internal sealed class QuicPath : IAsyncDisposable
 
         // Static mode pins the configured IP. Dynamic offers are only accepted
         // after local STUN opt-in, then filtered and challenged in ProbeAsync.
-        if (!IPAddress.TryParse(offer.Address, out var bound) || offer.Punch != (_udp != null) ||
+        if ((offer.Datagram ? !UseDatagrams : !Supported) || !IPAddress.TryParse(offer.Address, out var bound) || offer.Punch != (_udp != null) ||
             (!offer.Punch && (address == "ipv6" ? !DirectIpv6.Public(bound) :
                 !IPAddress.TryParse(address, out var allowed) || !bound.Equals(allowed))))
         {
@@ -177,6 +225,7 @@ internal sealed class QuicPath : IAsyncDisposable
         catch (QuicException ex) when (IsNetworkFailure(ex)) { }
         catch (SocketException ex) when (offer.Punch || ex.SocketErrorCode is SocketError.HostUnreachable or
             SocketError.NetworkUnreachable or SocketError.ConnectionRefused or SocketError.TimedOut) { }
+        catch (Exception ex) when (offer.Datagram && ex is IOException or System.ComponentModel.Win32Exception) { }
         finally { CryptographicOperations.ZeroMemory(offer.Ticket); }
 
         ct.ThrowIfCancellationRequested();
@@ -187,6 +236,14 @@ internal sealed class QuicPath : IAsyncDisposable
 
     private async Task ConnectAsync(IPEndPoint remote, Offer offer, CancellationToken ct)
     {
+        if (offer.Datagram)
+        {
+            var helper = new QuicDatagramLink(false, remote);
+            try { await helper.ConfirmAsync(offer.Ticket, offer.Pin, ct); }
+            catch { await helper.DisposeAsync(); throw; }
+            Data = helper;
+            return;
+        }
         var pending = QuicConnection.ConnectAsync(new QuicClientConnectionOptions
         {
             RemoteEndPoint = remote,

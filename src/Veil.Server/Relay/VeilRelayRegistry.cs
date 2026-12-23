@@ -225,7 +225,7 @@ public sealed class VeilRelayRegistry : IDisposable
                 string.Equals(u.Name.Trim(), sess.UserName, StringComparison.OrdinalIgnoreCase));
 
             var siteOk = site is not null && site.Enabled &&
-                         (site.AllowedTargets is not { Count: > 0 } ||
+                         ((!TargetMatcher.IsNetwork(sess.Target) && site.AllowedTargets is not { Count: > 0 }) ||
                           TargetMatcher.IsAllowed(sess.Target, site.AllowedTargets, allowWildcardStar: true));
 
             var userOk = user is not null &&
