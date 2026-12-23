@@ -47,9 +47,9 @@ internal sealed class UdpPunch : IDisposable
         if (!StunBinding.Allowed(peer, _server, _loopbackRelay) || peer.Equals(Mapped)) return false;
         // Connected UDP filters foreign tuples in the kernel, including late STUN replies.
         await External.ConnectAsync(peer, ct);
-        var clientHello = HMACSHA256.HashData(ticket, "veil/udp/client/1"u8);
-        var agentHello = HMACSHA256.HashData(ticket, "veil/udp/agent/1"u8);
-        var confirmed = HMACSHA256.HashData(ticket, "veil/udp/confirmed/1"u8);
+        byte[] clientHello = [0, .. HMACSHA256.HashData(ticket, "veil/udp/client/1"u8)];
+        byte[] agentHello = [0, .. HMACSHA256.HashData(ticket, "veil/udp/agent/1"u8)];
+        byte[] confirmed = [0, .. HMACSHA256.HashData(ticket, "veil/udp/confirmed/1"u8)];
         var buffer = new byte[2048];
         for (int i = 0; i < 10; i++)
         {

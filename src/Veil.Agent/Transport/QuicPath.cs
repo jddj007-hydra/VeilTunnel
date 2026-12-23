@@ -22,8 +22,9 @@ internal sealed class QuicPath : IAsyncDisposable
     internal const byte OfferType = 0x41;
     private const byte SelectType = 0x42;
     private const int AttemptMs = 1500;
-    private sealed record Offer(string Address, int Port, byte[] Pin, byte[] Ticket);
+    private sealed record Offer(string Address, int Port, byte[] Pin, byte[] Ticket, bool Punch = false);
 
+    private LocalQuicBridge? _bridge;
     private UdpPunch? _udp;
     private QuicConnection? _connection;
     private QuicStream? _stream;
@@ -46,7 +47,8 @@ internal sealed class QuicPath : IAsyncDisposable
 
     // Both the pin and the one-use ticket travel ONLY in the authenticated E2E session
     // that contains Open. There is no user/target selector on the UDP listener.
-    public async Task OfferAsync(string bindAddress, WebSocket control, VeilCrypto crypto, CancellationToken ct)
+    public async Task OfferAsync(string bindAddress, WebSocket control, VeilCrypto crypto, CancellationToken ct,
+        IPEndPoint? peer = null)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=veil-session", key, HashAlgorithmName.SHA256);
@@ -77,8 +79,9 @@ internal sealed class QuicPath : IAsyncDisposable
         }
 
         await using var ownedListener = listener;
-        var offer = new Offer(bindAddress, listener.LocalEndPoint.Port, cert.GetCertHash(HashAlgorithmName.SHA256),
-            RandomNumberGenerator.GetBytes(32));
+        var endpoint = _udp?.Mapped ?? listener.LocalEndPoint;
+        var offer = new Offer(endpoint.Address.ToString(), endpoint.Port, cert.GetCertHash(HashAlgorithmName.SHA256),
+            RandomNumberGenerator.GetBytes(32), _udp != null);
         Negotiated = true;
         using var decision = CancellationTokenSource.CreateLinkedTokenSource(ct);
         decision.CancelAfter(TimeSpan.FromSeconds(5));
@@ -86,14 +89,15 @@ internal sealed class QuicPath : IAsyncDisposable
         var choice = new byte[128];
         var readChoice = WsFrameIo.ReceiveBinaryMessageAsync(control, choice, decision.Token);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(decision.Token);
-        attempt.CancelAfter(AttemptMs);
-        var accept = AcceptAsync(listener, offer.Ticket, attempt.Token);
+        attempt.CancelAfter(peer == null ? AttemptMs : 3600);
+        var accept = AcceptAsync(listener, offer.Ticket, peer, attempt.Token);
         try
         {
             if (await Task.WhenAny(readChoice, accept) == readChoice) attempt.Cancel();
             try { await accept; }
             catch (OperationCanceledException) when (!decision.IsCancellationRequested) { }
             catch (QuicException ex) when (IsNetworkFailure(ex)) { }
+            catch (SocketException) when (peer != null) { }
             var length = await readChoice;
             var plain = new byte[128];
             if (crypto.Open(choice.AsSpan(0, length), plain) != 2 || plain[0] != SelectType || plain[1] > 1)
@@ -111,8 +115,13 @@ internal sealed class QuicPath : IAsyncDisposable
         }
     }
 
-    private async Task AcceptAsync(QuicListener listener, byte[] ticket, CancellationToken ct)
+    private async Task AcceptAsync(QuicListener listener, byte[] ticket, IPEndPoint? peer, CancellationToken ct)
     {
+        if (peer != null)
+        {
+            if (!await _udp!.ProbeAsync(peer, ticket, true, ct)) return;
+            _bridge = new LocalQuicBridge(_udp.External, listener.LocalEndPoint);
+        }
         _connection = await listener.AcceptConnectionAsync(ct);
         _stream = await _connection.AcceptInboundStreamAsync(ct);
         var proof = new byte[32];
@@ -123,7 +132,7 @@ internal sealed class QuicPath : IAsyncDisposable
         Data = WebSocket.CreateFromStream(_stream, true, null, TimeSpan.FromSeconds(20));
     }
 
-    public async Task ChooseAsync(string address, ReadOnlyMemory<byte> frame, WebSocket control,
+    public async Task ChooseAsync(string? address, ReadOnlyMemory<byte> frame, WebSocket control,
         VeilCrypto crypto, CancellationToken ct)
     {
         Negotiated = true;
@@ -131,49 +140,63 @@ internal sealed class QuicPath : IAsyncDisposable
             || offer is not { Port: >= 1024 and <= 65535, Pin.Length: 32, Ticket.Length: 32 })
             throw new AuthenticationException("Invalid QUIC offer");
 
-        // A different listener on the configured host may own the same ephemeral
-        // port. Never dial an address learned from WSS, or try another host.
-        if (!IPAddress.TryParse(offer.Address, out var bound) || !bound.Equals(IPAddress.Parse(address)))
+        // Static mode pins the configured IP. Dynamic offers are only accepted
+        // after local STUN opt-in, then filtered and challenged in ProbeAsync.
+        if (!IPAddress.TryParse(offer.Address, out var bound) || offer.Punch != (_udp != null) ||
+            (!offer.Punch && (!IPAddress.TryParse(address, out var allowed) || !bound.Equals(allowed))))
         {
             CryptographicOperations.ZeroMemory(offer.Ticket);
+            await DisposeAsync();
             await SendAsync(control, crypto, new byte[] { SelectType, 0 }, ct);
             return;
         }
 
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        attempt.CancelAfter(AttemptMs);
+        attempt.CancelAfter(offer.Punch ? 2900 : AttemptMs);
         try
         {
-            _connection = await QuicConnection.ConnectAsync(new QuicClientConnectionOptions
+            var remote = new IPEndPoint(bound, offer.Port);
+            if (_udp == null)
+                await ConnectAsync(remote, offer, attempt.Token);
+            else if (await _udp.ProbeAsync(remote, offer.Ticket, false, attempt.Token))
             {
-                RemoteEndPoint = new IPEndPoint(IPAddress.Parse(address), offer.Port),
-                DefaultCloseErrorCode = 0, DefaultStreamErrorCode = 1,
-                MaxInboundBidirectionalStreams = 0, MaxInboundUnidirectionalStreams = 0,
-                IdleTimeout = TimeSpan.FromMinutes(2),
-                ClientAuthenticationOptions = new SslClientAuthenticationOptions
-                {
-                    ApplicationProtocols = [Alpn], TargetHost = "veil-session",
-                    RemoteCertificateValidationCallback = (_, certificate, _, _) =>
-                        certificate != null && CryptographicOperations.FixedTimeEquals(
-                            certificate.GetCertHash(HashAlgorithmName.SHA256), offer.Pin)
-                }
-            }, attempt.Token);
-            _stream = await _connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, attempt.Token);
-            await _stream.WriteAsync(offer.Ticket, attempt.Token);
-            var ready = new byte[1];
-            await _stream.ReadExactlyAsync(ready, attempt.Token);
-            if (ready[0] != 1) throw new AuthenticationException("Invalid QUIC confirmation");
-            Data = WebSocket.CreateFromStream(_stream, false, null, TimeSpan.FromSeconds(20));
+                _bridge = new LocalQuicBridge(_udp.External, null);
+                await ConnectAsync(_bridge.Endpoint, offer, attempt.Token);
+            }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && attempt.IsCancellationRequested) { }
         catch (QuicException ex) when (IsNetworkFailure(ex)) { }
-        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.HostUnreachable or
+        catch (SocketException ex) when (offer.Punch || ex.SocketErrorCode is SocketError.HostUnreachable or
             SocketError.NetworkUnreachable or SocketError.ConnectionRefused or SocketError.TimedOut) { }
         finally { CryptographicOperations.ZeroMemory(offer.Ticket); }
 
         ct.ThrowIfCancellationRequested();
         if (Data == null) await DisposeAsync();
         await SendAsync(control, crypto, new byte[] { SelectType, Data == null ? (byte)0 : (byte)1 }, ct);
+    }
+
+    private async Task ConnectAsync(IPEndPoint remote, Offer offer, CancellationToken ct)
+    {
+        _connection = await QuicConnection.ConnectAsync(new QuicClientConnectionOptions
+        {
+            RemoteEndPoint = remote,
+            DefaultCloseErrorCode = 0, DefaultStreamErrorCode = 1,
+            MaxInboundBidirectionalStreams = 0, MaxInboundUnidirectionalStreams = 0,
+            IdleTimeout = TimeSpan.FromMinutes(2),
+            ClientAuthenticationOptions = new SslClientAuthenticationOptions
+            {
+                ApplicationProtocols = [Alpn], TargetHost = "veil-session",
+                RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                    certificate != null && CryptographicOperations.FixedTimeEquals(
+                        certificate.GetCertHash(HashAlgorithmName.SHA256), offer.Pin)
+            }
+        }, ct);
+        _stream = await _connection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, ct);
+        await _stream.WriteAsync(offer.Ticket, ct);
+        var ready = new byte[1];
+        await _stream.ReadExactlyAsync(ready, ct);
+        if (ready[0] != 1) throw new AuthenticationException("Invalid QUIC confirmation");
+        Data = WebSocket.CreateFromStream(_stream, false, null, TimeSpan.FromSeconds(20));
     }
 
     private static bool IsNetworkFailure(QuicException ex) =>
@@ -234,8 +257,13 @@ internal sealed class QuicPath : IAsyncDisposable
             try { if (connection != null) await connection.DisposeAsync(); }
             finally
             {
-                _udp?.Dispose();
-                _udp = null;
+                try { if (_bridge != null) await _bridge.DisposeAsync(); }
+                finally
+                {
+                    _bridge = null;
+                    _udp?.Dispose();
+                    _udp = null;
+                }
             }
         }
     }

@@ -199,7 +199,9 @@ internal sealed class TunnelClient
                     }
 
                     crypto = est.Crypto!;
-                    var kind = path.Data != null ? "QUIC direct (e2e)" : _opt.IsRelayMode ? $"relay→{_opt.Site} (e2e)" : "e2e";
+                    var kind = path.Data != null
+                        ? (_opt.QuicAddress == null ? "QUIC punched (e2e)" : "QUIC direct (e2e)")
+                        : _opt.IsRelayMode ? $"relay→{_opt.Site} (e2e)" : "e2e";
                     _log.Info($"tunnel established for {remoteEp} ({kind})");
                 }
                 catch (Exception ex)
@@ -330,9 +332,9 @@ internal sealed class TunnelClient
 
             var plainBuf = new byte[4096];
             var statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
-            if (requestDirect && statusLen > 0 && plainBuf[0] == QuicPath.OfferType)
+            if ((requestDirect || mapped != null) && statusLen > 0 && plainBuf[0] == QuicPath.OfferType)
             {
-                await path!.ChooseAsync(_opt.QuicAddress!, plainBuf.AsMemory(0, statusLen), ws, crypto, ct);
+                await path!.ChooseAsync(_opt.QuicAddress, plainBuf.AsMemory(0, statusLen), ws, crypto, ct);
                 if (path.Data == null) _log.Info("QUIC unavailable; using the paired WSS tunnel");
                 statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
             }
