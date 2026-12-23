@@ -211,6 +211,18 @@ PY
   }
   vcheck direct
   echo "Verified VeilNet QUIC DATAGRAM through two NATs, virtual peers, MTU and both LANs"
+  # A rate cap keeps the same verified file in flight during the latency sample.
+  # Check that the transfer is still live after the last ping.
+  run lan1 curl --noproxy '*' -fsS --max-time 60 --limit-rate 1M \
+    -w 'VeilNet sustained elapsed=%{time_total} bytes=%{size_download}\n' \
+    -o "$tmp/sustained" http://10.61.2.2:12224/bulk &
+  downloading=$!
+  wait_for test -s "$tmp/sustained"
+  run lan2 ping -nqc 40 -i 0.2 -W 2 10.61.1.2
+  kill -0 "$downloading"
+  wait "$downloading"
+  cmp "$tmp/payload/bulk" "$tmp/sustained"
+  echo "Verified VeilNet sustained TCP with reverse ICMP"
   for cycle in 1 2; do
     start=$SECONDS
     run h iptables -I FORWARD -p udp -j DROP
