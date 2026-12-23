@@ -10,7 +10,7 @@ on:
   push:
     branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet, feat/veilnet-gateways]
   pull_request:
-    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet, feat/veilnet-gateways]
+    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet, feat/veilnet-gateways, feat/veilnet-multisite]
 permissions:
   contents: read
 jobs:
@@ -104,6 +104,24 @@ jobs:
           Copy-Item driver/wintun/bin/amd64/wintun.dll tests/Veil.Tests/bin/Release/net8.0/
           $env:VEIL_TEST_WINTUN = '1'
           dotnet test tests/Veil.Tests -c Release --no-build --filter FullyQualifiedName~WindowsDriverLifecycle
+      - name: Publish both Windows gateways and check private multi-site configurations
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP "private-sites"
+          python deploy/multisite/init.py $bundle --primary tls://one.invalid:8445 --secondary tls://two.invalid:8445 --stun 198.51.100.10
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($role in @("Agent", "Client")) {
+            $bin = Join-Path $env:RUNNER_TEMP "win-$role"
+            dotnet publish "src/Veil.$role" -r win-x64 -c Release --self-contained true -o $bin
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Copy-Item driver/wintun/bin/amd64/wintun.dll $bin
+            go build -C tools/veil-dgram -mod=readonly -o "$bin/veil-dgram.exe" .
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            $exe, $cfg = if ($role -eq 'Agent') { 'veil-agent.exe','lab/agent.json' } else { 'veil.exe','home/client.json' }
+            $out = & "$bin/$exe" net-check --config "$bundle/$cfg"
+            if ($LASTEXITCODE -ne 0 -or ($out | ConvertFrom-Json).interfaces.Count -ne 2) { throw "Preflight failed $out" }
+            Write-Host $out
+          }
       - name: Test Windows transports and measure loopback
         shell: pwsh
         env:

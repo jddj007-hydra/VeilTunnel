@@ -18,19 +18,7 @@ esac
 if grep -Eq '<(user|site|private-e2e)-secret>|relay[.]example[.]com|192[.]0[.]2[.]10:3478' "$config"; then
     fail 'replace sample credentials, relay and STUN addresses'
 fi
-get() { jsonfilter -i "$config" -e "@.$1" 2>/dev/null || true; }
-required() { [ -n "$(get "$1")" ] || fail "missing $1"; }
-if [ "$role" = agent ]; then
-    for key in RelayUrl SiteId E2eToken VeilNet.Address VeilNet.Peer; do required "VeilAgent.$key"; done
-    [ -n "$(get VeilAgent.Token)$(get VeilAgent.TokenFile)" ] || fail 'missing site credential'
-    get 'VeilAgent.AllowedTargets[*]' | grep -Eq '^net://[A-Za-z0-9_-]+$' || fail 'missing explicit net:// target'
-    exe=veil-agent
-else
-    for key in server site veilNet.address veilNet.peer; do required "nodes.gateway.$key"; done
-    [ -n "$(get nodes.gateway.token)$(get nodes.gateway.tokenFile)" ] || fail 'missing user credential'
-    [ -n "$(get nodes.gateway.e2eToken)$(get nodes.gateway.e2eTokenFile)" ] || fail 'missing E2E credential'
-    get nodes.gateway.remote | grep -Eq '^net://[A-Za-z0-9_-]+$' || fail 'expected net:// target'
-    exe=veil
-fi
-DOTNET_EnableDiagnostics=0 "$base/bin/$exe" --help >/dev/null || fail 'runtime startup failed'
+exe=veil
+[ "$role" != agent ] || exe=veil-agent
+DOTNET_EnableDiagnostics=0 "$base/bin/$exe" net-check --config "$config" || fail 'gateway preflight failed'
 echo "VeilNet $role prerequisites OK"
