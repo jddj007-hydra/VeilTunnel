@@ -1,4 +1,8 @@
 import json
+import os
+import subprocess as sp
+import sys
+import tempfile
 from pathlib import Path
 import unittest
 from manage import render
@@ -32,6 +36,32 @@ class Controller(unittest.TestCase):
         self.spec["links"].append(link)
         fresh = render(self.spec, revoked["controller.json"], [], [])
         self.assertNotEqual(fresh["controller.json"]["links"]["1"], self.state["links"]["1"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_revision_is_private_and_refuses_overwrite_or_exposed_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            first, second = root / "v1", root / "v2"
+            spec = root / "spec.json"
+            spec.write_text(json.dumps(self.spec))
+            command = [sys.executable, "-B", str(Path(__file__).with_name("manage.py")), str(spec)]
+            sp.run(command + [first], check=True)
+            state = first / "controller.json"
+            saved = state.read_bytes()
+            for path in [first, *first.rglob("*")]:
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700 if path.is_dir() else 0o600)
+            self.assertNotEqual(sp.run(command + [first], capture_output=True).returncode, 0)
+            self.assertEqual(saved, state.read_bytes())
+            update = command + [second, "--previous", first]
+            state.chmod(0o644)
+            self.assertNotEqual(sp.run(update, capture_output=True).returncode, 0)
+            self.assertFalse(second.exists())
+            state.chmod(0o600)
+            state.write_bytes(b'{}')
+            self.assertNotEqual(sp.run(update, capture_output=True).returncode, 0)
+            state.write_bytes(saved)
+            sp.run(update, check=True)
+            self.assertEqual(saved, (second / "controller.json").read_bytes())
 
     def test_reject_unsafe_input(self):
         for name in ("../private", "/tmp", "HOME", "nul"):

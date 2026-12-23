@@ -24,6 +24,7 @@ def render(spec, previous, rotate_links, rotate_sites):
     require(1 <= len(relays) <= 4 and len(set(relays)) == len(relays), "invalid Relay set")
     stun = IPv4Address(spec["stun"])
     require(not (stun.is_multicast or stun.is_unspecified or stun.is_loopback), "invalid STUN")
+    require(stun not in RESERVED, "STUN overlaps tunnel range")
     networks = []
     for name, prefixes in sites.items():
         require(re.fullmatch("[a-z][a-z0-9_-]{0,31}", name) and name not in
@@ -103,6 +104,13 @@ def main():
             require(not path.is_symlink() and (os.name != "posix" or path.stat().st_mode & 0o077 == 0),
                     "private controller file required")
             previous = json.loads(path.read_text())
+            require(isinstance(previous["files"], list) and isinstance(previous["links"], dict)
+                    and isinstance(previous["sites"], dict), "incomplete revision")
+            keys = list(previous["sites"].values())
+            for link in previous["links"].values():
+                keys.extend([link["user"], link["e2e"]])
+            require(all(re.fullmatch("[0-9a-f]{64}", key) for key in keys)
+                    and len(set(keys)) == len(keys), "invalid credentials")
         outputs = render(json.loads(args.topology.read_text()), previous, args.rotate_link, args.rotate_site)
         args.output.mkdir(mode=0o700, exist_ok=False)
         # The controller file is the completion marker. Never use a partial revision.
