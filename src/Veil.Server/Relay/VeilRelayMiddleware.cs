@@ -144,6 +144,7 @@ public sealed class VeilRelayMiddleware
                         .ConfigureAwait(false);
                     break;
 
+                case RelayProtocol.MsgClientDatagram:
                 case RelayProtocol.MsgClientConnect:
                     wsOwnedByHandler = true;
                     await HandleClientConnectAsync(ws, channel, frameCopy, connId, remoteIp, ct)
@@ -350,7 +351,8 @@ public sealed class VeilRelayMiddleware
         var opts = _options.CurrentValue;
 
         if (!RelayProtocol.TryDecodeJsonFrame<RelayProtocol.ClientConnectRequest>(
-                connectFrame, RelayProtocol.MsgClientConnect, out var req, out var decodeErr) || req is null)
+                connectFrame, connectFrame[0], out var req, out var decodeErr) || req is null ||
+            TargetMatcher.IsUdp(req.Target) != (connectFrame[0] == RelayProtocol.MsgClientDatagram))
         {
             await SendStatusSafeAsync(clientChannel, RelayProtocol.StatusBadRequest, decodeErr ?? "bad connect", requestAborted)
                 .ConfigureAwait(false);

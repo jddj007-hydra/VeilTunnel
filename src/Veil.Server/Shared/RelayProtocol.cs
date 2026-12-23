@@ -37,6 +37,7 @@ internal static class RelayProtocol
     public const byte MsgStatus = 0x02;
 
     public const byte MsgAgentRegister = 0x20;
+    public const byte MsgClientDatagram = 0x27;
     public const byte MsgClientConnect = 0x21;
     public const byte MsgRelayDial = 0x22;
     public const byte MsgAgentAttach = 0x23;

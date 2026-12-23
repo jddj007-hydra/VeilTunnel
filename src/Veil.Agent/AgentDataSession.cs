@@ -144,8 +144,11 @@ internal sealed class AgentDataSession
                 }
 
                 // Security guard: E2E target must match the Relay-authorized dial target AND local allowlist.
-                if (!TargetMatcher.NormalizedEquals(requested, _dial.Target) ||
-                    !TargetMatcher.IsAllowed(host, port, _options.AllowedTargets ?? AgentOptions.DefaultAllowedTargets, allowWildcardStar: false))
+                bool datagram = TargetMatcher.IsUdp(requested);
+                bool matches = datagram
+                    ? !string.IsNullOrWhiteSpace(_options.E2eToken) && requested.Equals(_dial.Target, StringComparison.OrdinalIgnoreCase)
+                    : !TargetMatcher.IsUdp(_dial.Target) && TargetMatcher.NormalizedEquals(requested, _dial.Target);
+                if (!matches || !TargetMatcher.IsAllowed(requested, _options.EffectiveAllowedTargets, allowWildcardStar: false))
                 {
                     _logger.LogWarning(
                         "[{Sid}] rejected target {Requested} (dial={Dial}, user={User})",
@@ -189,6 +192,19 @@ internal sealed class AgentDataSession
                 if (plainBuf[0] == RelayProtocol.MsgRequireDirect && path.Data == null)
                 {
                     await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOffline, "direct unavailable", ct);
+                    return;
+                }
+
+                if (datagram)
+                {
+                    if (!TargetMatcher.TryUdp(requested, out var endpoint)) return;
+                    using var udp = new UdpClient(endpoint.AddressFamily);
+                    udp.Connect(endpoint);
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, "udp", sessionCts.Token);
+                    sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                    await DatagramPump.RunAsync(ws, path, e2eCrypto,
+                        async stop => (await udp.ReceiveAsync(stop)).Buffer,
+                        (payload, stop) => udp.SendAsync(payload, stop), sessionCts.Token);
                     return;
                 }
 

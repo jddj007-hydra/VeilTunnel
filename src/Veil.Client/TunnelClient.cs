@@ -12,7 +12,7 @@ namespace Veil.Client;
 /// paired with a remote Veil.Agent (mode D) and relays bytes bidirectionally.
 /// All application payloads after the crypto handshake are AES-GCM sealed.
 /// </summary>
-internal sealed class TunnelClient
+internal sealed partial class TunnelClient
 {
     private readonly ClientOptions _opt;
     private readonly Log _log;
@@ -37,6 +37,7 @@ internal sealed class TunnelClient
     /// </summary>
     public IPEndPoint Listen()
     {
+        if (TargetMatcher.IsUdp(_opt.Remote)) return ListenUdp();
         if (_listener is not null)
             return (IPEndPoint)_listener.LocalEndpoint;
 
@@ -127,6 +128,7 @@ internal sealed class TunnelClient
     public async Task RunAsync(CancellationToken ct)
     {
         Listen();
+        if (_udpListener != null) { await RunUdpAsync(ct); return; }
         var listener = _listener!;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var monitor = _routes.Background ? MonitorAsync(lifetime.Token) : Task.CompletedTask;
@@ -319,7 +321,7 @@ internal sealed class TunnelClient
                 };
 
                 await relayChannel.SendSealedAsync(
-                    RelayProtocol.EncodeJsonFrame(RelayProtocol.MsgClientConnect, req),
+                    RelayProtocol.EncodeJsonFrame(TargetMatcher.IsUdp(target) ? RelayProtocol.MsgClientDatagram : RelayProtocol.MsgClientConnect, req),
                     ct).ConfigureAwait(false);
 
                 var relayStatusBuf = new byte[4096];
