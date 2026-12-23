@@ -14,6 +14,8 @@
 
 ## 运行条件
 
+Linux ARM64、x64 和 OpenWrt 的自包含包、服务和回滚步骤见[网关部署指南](gateways.md)。
+
 - Linux x64 或 arm64 需要可用的 /dev/net/tun、iproute2 和设置网络接口的权限（通常为 CAP_NET_ADMIN）。已有的普通 Agent 服务可能没有该权限。优先使用隔离的网关进程，保留原来的服务和管理链路。
 - Windows 需要管理员权限，在 Client 和 Agent 的程序目录分别放入架构匹配的[官方 Wintun](https://www.wintun.net/) 的 wintun.dll。只需虚拟网卡驱动，未捆绑驱动或 WireGuard 客户端。确保普通用户不能写程序目录、辅助程序、DLL 或服务配置。
 - .NET 8 负责控制面、网卡和可靠流。启用两端的 Datagrams 并将 veil-dgram（Windows 带 .exe）放到各自程序目录，即可使用独立的 QUIC DATAGRAM。它与父进程通过私有管道交换数据。Relay 无需辅助程序。没有该文件时尝试 .NET QUIC 可靠流，需平台支持和 Linux libmsquic，直连不可用时默认回到中继。
@@ -98,6 +100,8 @@ go build -C tools/veil-dgram -mod=readonly -trimpath .
 
 - `QUIC punched DATAGRAM` 表示打洞后走数据报，`QUIC direct DATAGRAM` 表示固定地址或 IPv6 直连，`stream` 表示可靠 QUIC 流，`via relay` 表示中继。配对和撤权需要 Relay 在线。直连使用端到端传递的临时证书指纹与一次性票据认证。数据报由 QUIC TLS 保护，允许丢失和乱序。可靠流继续使用 Veil 密封帧。
 - MTU 可选 576–1150，默认 1120。限制为 1200 字节 QUIC 外层载荷留出空间。发送队列最多 64 个 IP 包，满时丢弃新包。保留路径 MTU 发现所需的 ICMP。远端网关 Linux 可用 `ping -M do -s 1092 10.88.0.1` 核验 1120 字节内层 MTU。
-- VeilNet 的 auto 在启动时直接试连。直连断开后按 reconnectDelay 重建，打洞失败可走中继。probeIntervalSeconds 为正时，auto 或 prefer-direct 在中继期间定期探测，需额外一个并发名额。探通后重建会话。切换期间网卡和路由会短暂消失，已有 TCP 连接可能中断。对于不允许走其他路径的目标，另用防火墙限制出口。
+- VeilNet 的 auto 在启动时直接试连。直连断开后以 reconnectDelay 为初始间隔重建，打洞失败可走中继。probeIntervalSeconds 为正时，auto 或 prefer-direct 在中继期间定期探测，需额外一个并发名额。同一候选连续成功两次才重建会话，失败或换候选会重新计数。切换期间网卡和路由会短暂消失，已有 TCP 连接可能中断。对于不允许走其他路径的目标，另用防火墙限制出口。
+- 重连初始延迟至少 250 毫秒。连续失败或会话不足 30 秒即断开时，重试间隔逐步加倍，加入最多 20% 的随机缩短。上限为 60 秒或设置的更长初始延迟。稳定 30 秒或主动回切后恢复初始值。
+- 每分钟和会话结束时记录本端 IP 层累计包数和字节数。tx 表示已提交给传输层，rx 表示成功写入虚拟网卡。dropOutbound 与 dropInbound 包括不满足源、目的、头部或长度检查的报文。queueFull 表示本地待发队列已满，deviceBusy 表示网卡拒绝写入。这些计数无法代表公网丢包率。
 - 临时停用直连可将 connectionMode 改成 relay-only 并重启 Client。direct-only 禁止中继业务数据。要撤销组网，可从 Relay 用户或站点移除精确授权，停止对应的 Client 和 Agent，检查接口和路由消失，再恢复原来的静态路由、转发和防火墙设置。
-- [集成实验](../scripts/mesh-lab.sh) 在独立网络命名空间中创建两个 NAT、两个网关和两台 LAN 主机，在创建 WG 接口前测量两地 ping、1 MiB TCP 文件传输、UDP 边界、直连中断与恢复。CI 数据只适合验证代码行为和建立实验基线。Windows CI 使用系统真实 Wintun 驱动，跨网关链路实验在 Linux 运行。
+- [集成实验](../scripts/mesh-lab.sh) 在独立网络命名空间中创建两个 NAT、两个网关和两台 LAN 主机，在创建 WG 接口前测量两地 ping、五次 16 MiB TCP 下载、限速下载期间的反向 ICMP、UDP 边界以及两轮直连中断与恢复。CI 数据只适合验证代码行为和建立实验基线。Windows CI 使用系统真实 Wintun 驱动，跨网关链路实验在 Linux 运行。

@@ -15,6 +15,9 @@ case "$1:$3" in
     -rw-------:0|-r--------:0) ;;
     *) fail "require root-owned 0600 or 0400 $config";;
 esac
+if grep -Eq '<(user|site|private-e2e)-secret>|relay[.]example[.]com|192[.]0[.]2[.]10:3478' "$config"; then
+    fail 'replace sample credentials, relay and STUN addresses'
+fi
 get() { jsonfilter -i "$config" -e "@.$1" 2>/dev/null || true; }
 required() { [ -n "$(get "$1")" ] || fail "missing $1"; }
 if [ "$role" = agent ]; then

@@ -40,7 +40,8 @@ for component in Agent Client; do
     done
     readelf -l "$path/bin/$app" | grep "ld-musl-$machine.so.1"
   fi
-  cp "$root/docs/veilnet.md" "$path/"
+  cp "$root/docs/relay-transports.md" "$root/docs/veilnet.md" "$root/docs/gateways.md" "$path/"
+  cp "$root/samples/veilnet.$role.example.json" "$path/$role.example.json"
   (cd "$path"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >SHA256SUMS)
   tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
   (cd "$out"; sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")

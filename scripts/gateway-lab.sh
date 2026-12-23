@@ -66,6 +66,8 @@ if [[ -n $root ]]; then
     "${ow[@]}" /bin/sh "/tmp/$name/install.sh"
     if "${ow[@]}" /bin/sh "/tmp/$name/install.sh" >/dev/null 2>&1; then exit 1; fi
     cfg="$root/etc/veilnet/$role.json"
+    install -m 600 "$tmp/$name/$role.example.json" "$cfg"
+    if "${ow[@]}" "/etc/init.d/veilnet-$role" check >/dev/null 2>&1; then exit 1; fi
     install -m 644 "$tmp/$role.json" "$cfg"
     if "${ow[@]}" "/etc/init.d/veilnet-$role" check >/dev/null 2>&1; then exit 1; fi
     chmod 600 "$cfg"
