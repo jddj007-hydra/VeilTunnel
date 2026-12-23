@@ -13,6 +13,8 @@ public sealed class AgentOptions
     public string[] QuicListenAddresses { get; set; } = [];
     public string? QuicStun { get; set; }
 
+    public Veil.Core.VeilNetOptions? VeilNet { get; set; }
+
     public MeshOptions? Mesh { get; set; }
 
     public const string SectionName = "VeilAgent";

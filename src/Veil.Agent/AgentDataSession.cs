@@ -136,7 +136,11 @@ internal sealed class AgentDataSession
                 }
 
                 var requested = open.T.Trim();
-                if (!TargetMatcher.TryParseEndpoint(requested, out var host, out var port))
+                bool network = TargetMatcher.IsNetwork(requested);
+                string host = string.Empty;
+                int port = 0;
+                if (network ? !TargetMatcher.ValidNetwork(requested) :
+                    !TargetMatcher.TryParseEndpoint(requested, out host, out port))
                 {
                     await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusBadRequest, "invalid target", ct)
                         .ConfigureAwait(false);
@@ -145,7 +149,11 @@ internal sealed class AgentDataSession
 
                 // Security guard: E2E target must match the Relay-authorized dial target AND local allowlist.
                 bool datagram = TargetMatcher.IsUdp(requested);
-                bool matches = datagram
+                VeilNetPlan? plan = network && _options.VeilNet != null ? new VeilNetPlan(_options.VeilNet) : null;
+                bool matches = network
+                    ? plan != null && !_options.Insecure && !string.IsNullOrWhiteSpace(_options.E2eToken) &&
+                      requested == _dial.Target && open.NetworkPlan == plan.Expected
+                    : datagram
                     ? !string.IsNullOrWhiteSpace(_options.E2eToken) && requested.Equals(_dial.Target, StringComparison.OrdinalIgnoreCase)
                     : !TargetMatcher.IsUdp(_dial.Target) && TargetMatcher.NormalizedEquals(requested, _dial.Target);
                 if (!matches || !TargetMatcher.IsAllowed(requested, _options.EffectiveAllowedTargets, allowWildcardStar: false))
@@ -192,6 +200,16 @@ internal sealed class AgentDataSession
                 if (plainBuf[0] == RelayProtocol.MsgRequireDirect && path.Data == null)
                 {
                     await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOffline, "direct unavailable", ct);
+                    return;
+                }
+
+                if (plan != null)
+                {
+                    using var device = await plan.OpenAsync(sessionCts.Token);
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, "veilnet/1", sessionCts.Token);
+                    sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                    _logger.LogInformation("[{Sid}] VeilNet active via {Transport}", sid, PacketPump.Mode(path));
+                    await PacketPump.RunAsync(device, plan, ws, path, e2eCrypto, sessionCts.Token);
                     return;
                 }
 
@@ -254,6 +272,11 @@ internal sealed class AgentDataSession
             }
         }
         catch (OperationCanceledException) { /* shutdown or idle */ }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or ArgumentException or
+            DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        {
+            _logger.LogWarning(ex, "[{Sid}] VeilNet setup failed", sid);
+        }
         catch (CryptographicException ex)
         {
             _logger.LogWarning(ex, "[{Sid}] E2E crypto error (check e2eToken)", sid);

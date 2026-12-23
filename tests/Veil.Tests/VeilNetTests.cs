@@ -11,6 +11,23 @@ public class VeilNetTests
         LocalSubnets = ["192.168.1.0/24"], RemoteSubnets = ["192.168.2.0/24"]
     };
 
+    [Fact]
+    public void NetworkRequiresExactAuthorizationAndInversePlan()
+    {
+        const string network = "net://office";
+        Assert.False(TargetMatcher.IsAllowed(network, ["*", "net://*", "net://home"], true));
+        Assert.True(TargetMatcher.IsAllowed(network, [network], false));
+        Assert.False(TargetMatcher.IsAllowed("net://office:22", ["*"], true));
+        var cfg = Config();
+        var local = new VeilNetPlan(cfg);
+        (cfg.Address, cfg.Peer) = (cfg.Peer, cfg.Address);
+        (cfg.LocalSubnets, cfg.RemoteSubnets) = (cfg.RemoteSubnets, cfg.LocalSubnets);
+        Assert.Equal(local.Expected, new VeilNetPlan(cfg).Contract);
+        cfg.Mtu--;
+        Assert.NotEqual(local.Expected, new VeilNetPlan(cfg).Contract);
+        Assert.False(local.Allows(Convert.FromHexString("450000140000000040010000c0a80302c0a80102"), true));
+    }
+
     [Theory]
     [InlineData("0.0.0.0/0")]
     [InlineData("192.168.1.128/25")]

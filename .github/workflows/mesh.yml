@@ -1,9 +1,9 @@
 name: Mesh Linux
 on:
   push:
-    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports]
+    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet]
   pull_request:
-    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch]
+    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports]
 permissions:
   contents: read
 jobs:
@@ -46,6 +46,17 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+      - name: Exercise Wintun on the disposable Windows runner
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
+          if ((Get-FileHash wintun.zip).Hash -ne '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51') { throw "Wintun checksum" }
+          Expand-Archive wintun.zip -DestinationPath driver
+          dotnet build tests/Veil.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item driver/wintun/bin/amd64/wintun.dll tests/Veil.Tests/bin/Release/net8.0/
+          $env:VEIL_TEST_WINTUN = '1'
+          dotnet test tests/Veil.Tests -c Release --no-build --filter FullyQualifiedName~WindowsDriverLifecycle
       - name: Test Windows transports and measure loopback
         shell: pwsh
         env:

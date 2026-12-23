@@ -91,6 +91,7 @@ internal sealed class NodeConfig
     public string? E2eTokenFile { get; init; }
 
     public string? ConnectionMode { get; init; }
+    public Core.VeilNetOptions? VeilNet { get; init; }
     public bool QuicIpv6 { get; init; }
     public int ProbeIntervalSeconds { get; init; }
     public string[] QuicAddresses { get; init; } = [];
@@ -311,6 +312,7 @@ internal static class ConfigStore
 
         if (string.IsNullOrWhiteSpace(server))
             throw new ArgumentException("--server is required (or set nodes.<name>.server in config)");
+        if (Core.TargetMatcher.IsNetwork(remote)) local = node?.VeilNet?.Interface;
         if (string.IsNullOrWhiteSpace(local))
             throw new ArgumentException("--local is required (or set nodes.<name>.local in config)");
         if (string.IsNullOrWhiteSpace(token))
@@ -328,6 +330,7 @@ internal static class ConfigStore
             Site = site,
             User = user,
             Token = token,
+            VeilNet = node?.VeilNet,
             Mode = RoutePlanner.Parse(node?.ConnectionMode),
             QuicIpv6 = node?.QuicIpv6 ?? false,
             QuicAddresses = node?.QuicAddresses ?? [],
@@ -422,6 +425,8 @@ internal static class ConfigStore
             User = user ?? fallback?.User,
             Token = ownToken ? token : fallback?.Token,
             TokenFile = ownToken ? tokenFile : fallback?.TokenFile,
+            VeilNet = obj.TryGetProperty("veilNet", out var net) ?
+                net.Deserialize<Core.VeilNetOptions>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) : null,
             ConnectionMode = ReadString(obj, "connectionMode") ?? fallback?.ConnectionMode,
             QuicIpv6 = ReadBool(obj, "quicIpv6") == true,
             QuicAddresses = obj.TryGetProperty("quicAddresses", out var candidates)

@@ -22,6 +22,13 @@ namespace Veil.Core;
 /// </summary>
 internal static class TargetMatcher
 {
+    public static bool IsNetwork(string? target) =>
+        target?.Trim().StartsWith("net://", StringComparison.OrdinalIgnoreCase) == true;
+
+    public static bool ValidNetwork(string target) =>
+        IsNetwork(target) && target.Length is > 6 and <= 54 &&
+        target[6..].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
     public static bool IsUdp(string? target) =>
         target?.Trim().StartsWith("udp://", StringComparison.OrdinalIgnoreCase) == true;
 
@@ -105,6 +112,9 @@ internal static class TargetMatcher
 
     public static bool IsAllowed(string target, IEnumerable<string>? allowlist, bool allowWildcardStar)
     {
+        if (IsNetwork(target))
+            return ValidNetwork(target) && allowlist?.Any(rule =>
+                string.Equals(rule?.Trim(), target, StringComparison.Ordinal)) == true;
         if (IsUdp(target))
             return TryUdp(target, out var ep) && allowlist?.Any(rule =>
                 TryUdp(rule, out var allowed) && allowed.Equals(ep)) == true;
