@@ -41,8 +41,11 @@ public class UdpPunchTests
         var first = StunTests.ReflectAsync(stun, ct);
         using var client = await UdpPunch.CreateAsync(server, true, ct);
         await first;
-        var second = StunTests.ReflectAsync(stun, ct);
-        using var agent = await UdpPunch.CreateAsync(server, true, ct);
+        // Discover can retransmit under CPU load. Keep a delayed client request
+        // from consuming the one-shot reflector intended for the agent.
+        using var agentStun = StunTests.Local();
+        var second = StunTests.ReflectAsync(agentStun, ct);
+        using var agent = await UdpPunch.CreateAsync((IPEndPoint)agentStun.Client.LocalEndPoint!, true, ct);
         await second;
         Assert.NotNull(client);
         Assert.NotNull(agent);
