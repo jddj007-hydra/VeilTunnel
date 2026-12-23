@@ -5,6 +5,24 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Veil.Agent;
 
+if (args is ["wg-status", var device])
+{
+    try
+    {
+        var peers = await Veil.Mesh.WireGuard.ReadAsync(device, CancellationToken.None);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        foreach (var (peer, index) in peers.Values.Select((p, i) => (p, i)))
+            Console.WriteLine($"peer={index + 1} family={peer.Endpoint?.AddressFamily} handshake={peer.Handshake} state={peer.State(now)}");
+        return 0;
+    }
+    catch (Exception e)
+    {
+        Console.Error.WriteLine($"Cannot read WireGuard status ({e.GetType().Name}). Check interface and permissions.");
+        return 1;
+    }
+}
+if (args.FirstOrDefault() == "wg-status") return 2;
+
 // Extract --config / --windows-service before passing remaining args to Generic Host.
 string? explicitConfig = null;
 var forceWindowsService = false;
@@ -33,6 +51,7 @@ Runs as an independent Windows Service, Linux systemd service, or console app.
 Dials outbound to Veil.Relay over wss:// (no public IP required on this host).
 
 Usage:
+  veil-agent wg-status wg0  (Linux, read-only)
   veil-agent [--config /path/to/agent.json]
   veil-agent --VeilAgent:RelayUrl=wss://relay.example.com/api/v1/stream \
              --VeilAgent:SiteId=site-01 --VeilAgent:Token=SECRET
