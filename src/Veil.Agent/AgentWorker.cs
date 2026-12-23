@@ -508,6 +508,9 @@ public sealed class AgentWorker : BackgroundService
             return false;
         }
 
+        try { opts.CheckNetworks(); }
+        catch (ArgumentException ex) { error = ex.Message; return false; }
+
         token = opts.ResolveToken();
         if (string.IsNullOrWhiteSpace(token))
         {

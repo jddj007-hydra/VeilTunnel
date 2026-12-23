@@ -54,6 +54,26 @@ internal sealed class VeilNetPlan
     internal string Contract { get; }
     internal string Expected { get; }
 
+    // A site's LAN can be exported to several neighbors. Interface addresses
+    // and all possible imported destinations must have exactly one owner.
+    internal static void ValidateGroup(IEnumerable<VeilNetOptions> options)
+    {
+        var plans = options.Select(o => new VeilNetPlan(o)).ToArray();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var claimed = new List<Prefix>();
+        var lans = plans.SelectMany(p => p._local.Skip(1)).ToArray();
+        foreach (var plan in plans)
+        {
+            if (!names.Add(plan._name)) throw new ArgumentException("Duplicate VeilNet interface");
+            foreach (var prefix in plan._remote.Append(plan._local[0]))
+            {
+                if (claimed.Concat(lans).Any(p => p.Matches(prefix.Network) || prefix.Matches(p.Network)))
+                    throw new ArgumentException("Overlapping VeilNet peer destinations");
+                claimed.Add(prefix);
+            }
+        }
+    }
+
     internal VeilNetPlan(VeilNetOptions o)
     {
         InterfaceCommand.CheckName(o.Interface);

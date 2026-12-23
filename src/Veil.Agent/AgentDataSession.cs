@@ -36,6 +36,11 @@ internal sealed class AgentDataSession
     public async Task RunAsync(CancellationToken ct)
     {
         var sid = _dial.Sid;
+        var peerConfig = _options.NetworkPeers.FirstOrDefault(p => p.Target == _dial.Target);
+        if (_options.NetworkPeers.Length != 0 && TargetMatcher.IsNetwork(_dial.Target) && peerConfig == null)
+            return; // Never substitute the general agent key for a missing peer.
+        var secret = peerConfig?.E2eToken ?? _options.E2eToken;
+        var networkOptions = peerConfig?.VeilNet ?? _options.VeilNet;
         byte[] attachKey;
         try
         {
@@ -105,7 +110,7 @@ internal sealed class AgentDataSession
                 e2eCrypto = await VeilCrypto.ServerHandshakeAsync(
                     (buf, c) => FrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
                     (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
-                    token: _options.E2eToken ?? string.Empty,
+                    token: secret ?? string.Empty,
                     hkdfInfo: VeilCrypto.DirectHkdfInfo,
                     hsCts.Token).ConfigureAwait(false);
             }
@@ -149,12 +154,12 @@ internal sealed class AgentDataSession
 
                 // Security guard: E2E target must match the Relay-authorized dial target AND local allowlist.
                 bool datagram = TargetMatcher.IsUdp(requested);
-                VeilNetPlan? plan = network && _options.VeilNet != null ? new VeilNetPlan(_options.VeilNet) : null;
+                VeilNetPlan? plan = network && networkOptions != null ? new VeilNetPlan(networkOptions) : null;
                 bool matches = network
-                    ? plan != null && !_options.Insecure && !string.IsNullOrWhiteSpace(_options.E2eToken) &&
+                    ? plan != null && !_options.Insecure && !string.IsNullOrWhiteSpace(secret) &&
                       requested == _dial.Target && open.NetworkPlan == plan.Expected
                     : datagram
-                    ? !string.IsNullOrWhiteSpace(_options.E2eToken) && requested.Equals(_dial.Target, StringComparison.OrdinalIgnoreCase)
+                    ? !string.IsNullOrWhiteSpace(secret) && requested.Equals(_dial.Target, StringComparison.OrdinalIgnoreCase)
                     : !TargetMatcher.IsUdp(_dial.Target) && TargetMatcher.NormalizedEquals(requested, _dial.Target);
                 if (!matches || !TargetMatcher.IsAllowed(requested, _options.EffectiveAllowedTargets, allowWildcardStar: false))
                 {
@@ -168,7 +173,7 @@ internal sealed class AgentDataSession
 
                 // Negotiate only inside the authorized E2E session. Exactly one target dial follows.
                 await using var path = new QuicPath();
-                path.UseDatagrams = plan != null && _options.VeilNet!.Datagrams && open.Datagrams && QuicDatagramLink.Available;
+                path.UseDatagrams = plan != null && networkOptions!.Datagrams && open.Datagrams && QuicDatagramLink.Available;
                 var address = open.Quic switch
                 {
                     3 when _options.QuicIpv6 => DirectIpv6.Local(),
@@ -176,13 +181,13 @@ internal sealed class AgentDataSession
                     1 => _options.QuicListenAddress,
                     _ => null
                 };
-                if (QuicPath.CanAttempt(address, _options.E2eToken, _relayUri, _options.Insecure, path.UseDatagrams))
+                if (QuicPath.CanAttempt(address, secret, _relayUri, _options.Insecure, path.UseDatagrams))
                     await path.OfferAsync(address!, ws, e2eCrypto, sessionCts.Token);
                 else if (open.Quic == 2 && open.UdpEndpoint != null &&
                     IPEndPoint.TryParse(open.UdpEndpoint, out var peer) &&
                     StunBinding.Server(_options.QuicStun) is { } stun &&
                     StunBinding.Allowed(peer, stun, _relayUri.IsLoopback) &&
-                    await path.DiscoverAsync(_options.QuicStun, _options.E2eToken, _relayUri,
+                    await path.DiscoverAsync(_options.QuicStun, secret, _relayUri,
                         _options.Insecure, sessionCts.Token) != null)
                 {
                     await path.OfferAsync(IPAddress.Loopback.ToString(), ws, e2eCrypto, sessionCts.Token, peer);

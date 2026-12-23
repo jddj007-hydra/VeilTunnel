@@ -32,6 +32,23 @@ public class VeilNetTests
     }
 
     [Fact]
+    public void MeshAllowsSharedLocalLanButNotConflictingDestinations()
+    {
+        var a = Config();
+        var b = Config();
+        b.Interface = "veil1";
+        b.Address = "10.88.1.1";
+        b.Peer = "10.88.1.2";
+        b.RemoteSubnets = ["192.168.3.0/24"];
+        VeilNetPlan.ValidateGroup([a, b]);
+        b.RemoteSubnets = ["192.168.2.0/25"];
+        Assert.Throws<ArgumentException>(() => VeilNetPlan.ValidateGroup([a, b]));
+        b.RemoteSubnets = [];
+        b.Interface = "VEIL0";
+        Assert.Throws<ArgumentException>(() => VeilNetPlan.ValidateGroup([a, b]));
+    }
+
+    [Fact]
     public void SiteAndUserMustBothGrantTheNetwork()
     {
         const string network = "net://office";
