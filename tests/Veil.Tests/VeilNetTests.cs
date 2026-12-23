@@ -1,0 +1,79 @@
+using Veil.Client.Core;
+using Xunit;
+
+namespace Veil.Tests;
+
+public class VeilNetTests
+{
+    internal static VeilNetOptions Config() => new()
+    {
+        Address = "10.88.0.1", Peer = "10.88.0.2",
+        LocalSubnets = ["192.168.1.0/24"], RemoteSubnets = ["192.168.2.0/24"]
+    };
+
+    [Theory]
+    [InlineData("0.0.0.0/0")]
+    [InlineData("192.168.1.128/25")]
+    [InlineData("192.168.1.0/23")]
+    [InlineData("192.168.5.8/16")]
+    [InlineData("10.88.0.0/24")]
+    [InlineData("8.8.8.8/32")]
+    [InlineData("172.16.0.0/11")]
+    public void RejectUnsafeRoutes(string route)
+    {
+        var o = Config();
+        o.RemoteSubnets = [route];
+        Assert.Throws<ArgumentException>(() => new VeilNetPlan(o));
+    }
+
+    [Theory]
+    [InlineData("eth 0")]
+    [InlineData("a/b")]
+    [InlineData("-x")]
+    [InlineData("abcdefghijklmnop")]
+    public void RejectInvalidName(string name) =>
+        Assert.Throws<ArgumentException>(() => InterfaceCommand.CheckName(name));
+
+    [Fact]
+    public void CheckPacketSourceDestinationHeaderAndMtu()
+    {
+        var plan = new VeilNetPlan(Config());
+        byte[] packet = Convert.FromHexString("450000140000000040010000c0a80102c0a80203");
+        Assert.True(plan.Allows(packet, false));
+        Assert.False(plan.Allows(packet, true));
+        packet[14] = 5;
+        Assert.False(plan.Allows(packet, false));
+        packet[14] = 1;
+        packet[18] = 1;
+        Assert.False(plan.Allows(packet, false));
+        packet[18] = 2;
+        packet[0] = 0x46;
+        Assert.False(plan.Allows(packet, false));
+        packet[0] = 0x45;
+        Assert.False(plan.Allows(packet.AsSpan(0, 19), false));
+        Array.Resize(ref packet, 1121);
+        Assert.False(plan.Allows(packet, false));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2), 1121);
+        Assert.False(plan.Allows(packet, false));
+    }
+
+    [Fact]
+    public async Task WindowsDriverLifecycleWhenRequested()
+    {
+        if (Environment.GetEnvironmentVariable("VEIL_TEST_WINTUN") != "1") return;
+        var cfg = Config();
+        cfg.Interface = "veilci9";
+        cfg.LocalSubnets = cfg.RemoteSubnets = [];
+        var plan = new VeilNetPlan(cfg);
+        using (var dev = await plan.OpenAsync(default))
+        {
+            await Assert.ThrowsAsync<IOException>(() => plan.OpenAsync(default));
+            using var stop = new CancellationTokenSource(500);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Run(() =>
+            {
+                var data = new byte[65535];
+                while (true) dev.Read(data, stop.Token);
+            }));
+        }
+    }
+}

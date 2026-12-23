@@ -1,0 +1,135 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.NetworkInformation;
+
+#if VEIL_CLIENT_CORE
+namespace Veil.Client.Core;
+#else
+namespace Veil.Core;
+#endif
+
+public sealed class VeilNetOptions
+{
+    public string Interface { get; set; } = "veil0";
+    public string Address { get; set; } = "";
+    public string Peer { get; set; } = "";
+    public string[] LocalSubnets { get; set; } = [];
+    public string[] RemoteSubnets { get; set; } = [];
+    public int Mtu { get; set; } = 1120;
+    public bool Datagrams { get; set; }
+}
+
+internal sealed class VeilNetPlan
+{
+    private readonly record struct Prefix(uint Network, uint Mask)
+    {
+        internal bool Matches(uint ip) => (ip & Mask) == Network;
+        internal bool Host(uint ip) => Matches(ip) &&
+            (Mask >= 0xfffffffe || (ip != Network && ip != (Network | ~Mask)));
+        internal static Prefix Parse(string text)
+        {
+            var pair = text.Split('/');
+            if (pair.Length != 2 || !int.TryParse(pair[1], out int bits) || bits is < 8 or > 32 ||
+                bits.ToString() != pair[1]) throw new ArgumentException($"Invalid private CIDR: {text}");
+            uint ip = Private(pair[0]), mask = uint.MaxValue << (32 - bits);
+            if ((ip & mask) != ip || !IsPrivate(ip | ~mask))
+                throw new ArgumentException($"Noncanonical or public CIDR: {text}");
+            return new Prefix(ip, mask);
+        }
+        private static bool IsPrivate(uint ip) =>
+            ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8;
+        internal static uint Private(string text)
+        {
+            if (!IPAddress.TryParse(text, out var ip) || ip.ToString() != text || ip.GetAddressBytes().Length != 4)
+                throw new ArgumentException($"Invalid virtual address: {text}");
+            uint value = BinaryPrimitives.ReadUInt32BigEndian(ip.GetAddressBytes());
+            return IsPrivate(value) ? value : throw new ArgumentException("VeilNet requires private IPv4 addresses");
+        }
+    }
+
+    private readonly Prefix[] _local, _remote;
+    private readonly string _name, _address;
+    private readonly string[] _routes;
+    internal int Mtu { get; }
+    internal string Contract { get; }
+    internal string Expected { get; }
+
+    internal VeilNetPlan(VeilNetOptions o)
+    {
+        InterfaceCommand.CheckName(o.Interface);
+        if (o.Mtu is < 576 or > 1150 || o.LocalSubnets is not { Length: <= 16 } ||
+            o.RemoteSubnets is not { Length: <= 16 }) throw new ArgumentException("Invalid MTU or subnet count");
+        _name = o.Interface;
+        _address = o.Address;
+        Mtu = o.Mtu;
+        _local = [new(Prefix.Private(o.Address), uint.MaxValue), .. o.LocalSubnets.Select(Prefix.Parse)];
+        _remote = [new(Prefix.Private(o.Peer), uint.MaxValue), .. o.RemoteSubnets.Select(Prefix.Parse)];
+        var all = _local.Concat(_remote).ToArray();
+        for (var i = 0; i < all.Length; i++)
+            foreach (var other in all.Skip(i + 1))
+                if (all[i].Matches(other.Network) || other.Matches(all[i].Network))
+                    throw new ArgumentException("Overlapping VeilNet networks");
+        _routes = [o.Peer + "/32", .. o.RemoteSubnets];
+        string left = o.Address + "," + string.Join(',', o.LocalSubnets.Order(StringComparer.Ordinal));
+        string right = o.Peer + "," + string.Join(',', o.RemoteSubnets.Order(StringComparer.Ordinal));
+        Contract = $"{Mtu}|{left}|{right}";
+        Expected = $"{Mtu}|{right}|{left}";
+    }
+
+    // Check both directions. No IP source routing (IHL must be five), padding or oversized packets.
+    internal bool Allows(ReadOnlySpan<byte> packet, bool inbound)
+    {
+        if (packet.Length < 20 || packet.Length > Mtu || packet[0] != 0x45 ||
+            BinaryPrimitives.ReadUInt16BigEndian(packet[2..]) != packet.Length || packet[8] == 0) return false;
+        uint src = BinaryPrimitives.ReadUInt32BigEndian(packet[12..]);
+        uint dst = BinaryPrimitives.ReadUInt32BigEndian(packet[16..]);
+        return Contains(inbound ? _remote : _local, src) && Contains(inbound ? _local : _remote, dst);
+    }
+
+    private static bool Contains(Prefix[] networks, uint address)
+    {
+        foreach (var n in networks) if (n.Host(address)) return true;
+        return false;
+    }
+
+    internal async Task<IPacketDevice> OpenAsync(CancellationToken ct)
+    {
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.Name.Equals(_name, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"Interface {_name} already exists");
+            foreach (var a in nic.GetIPProperties().UnicastAddresses)
+            {
+                var raw = a.Address.GetAddressBytes();
+                if (raw.Length != 4) continue;
+                uint ip = BinaryPrimitives.ReadUInt32BigEndian(raw);
+                if (_local[0].Matches(ip) || _remote.Any(r => r.Matches(ip)))
+                    throw new IOException("VeilNet conflicts with an existing local IPv4 address");
+            }
+        }
+        IPacketDevice dev = OperatingSystem.IsWindows() ? new WindowsTun(_name) : new LinuxTun(_name);
+        try
+        {
+            if (dev is WindowsTun win)
+            {
+                string id = win.Index.ToString();
+                Task Net(params string[] args) => InterfaceCommand.Execute(
+                    Path.Combine(Environment.SystemDirectory, "netsh.exe"), ct, ["interface", "ipv4", .. args, "store=active"]);
+                await Net("set", "subinterface", id, $"mtu={Mtu}");
+                await Net("add", "address", $"name={id}", $"address={_address}", "mask=255.255.255.255");
+                foreach (var prefix in _routes)
+                    await Net("add", "route", $"prefix={prefix}", $"interface={id}", "nexthop=0.0.0.0");
+            }
+            else
+            {
+                string ip = new[] { "/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip" }.First(File.Exists);
+                await InterfaceCommand.Execute(ip, ct, "link", "set", "dev", _name, "mtu", Mtu.ToString(), "up");
+                await InterfaceCommand.Execute(ip, ct, "-4", "addr", "add", _address + "/32", "dev", _name);
+                foreach (var prefix in _routes)
+                    await InterfaceCommand.Execute(ip, ct, "-4", "route", "add", prefix, "dev", _name, "src", _address);
+            }
+            return dev;
+        }
+        catch { dev.Dispose(); throw; }
+    }
+}
