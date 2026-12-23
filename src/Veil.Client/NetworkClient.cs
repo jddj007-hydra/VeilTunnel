@@ -28,7 +28,7 @@ internal sealed partial class TunnelClient
                 started = Stopwatch.GetTimestamp();
                 _log.Info($"VeilNet {_opt.VeilNet!.Interface} active via {PacketPump.Mode(path)} MTU={_network.Mtu}");
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var run = PacketPump.RunAsync(device, _network, link, path, crypto, session.Token);
+                var run = PacketPump.RunAsync(device, _network, link, path, crypto, session.Token, _log.Info);
                 var recover = _routes.Background && path.Data == null && _opt.Reconnect &&
                     _opt.Mode != RouteMode.PreferRelay;
                 var monitor = recover ? WatchUpgradeAsync(recovery, session.Token) : Task.FromResult(false);
