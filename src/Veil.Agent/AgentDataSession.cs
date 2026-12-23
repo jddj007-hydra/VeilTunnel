@@ -171,6 +171,14 @@ internal sealed class AgentDataSession
                     if (path.Data == null) await path.DisposeAsync();
                 }
 
+                // Strict Open uses a distinct opcode so an older Agent rejects it
+                // before dialing a target or forwarding application bytes.
+                if (plainBuf[0] == RelayProtocol.MsgRequireDirect && path.Data == null)
+                {
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOffline, "direct unavailable", ct);
+                    return;
+                }
+
                 // 5) Dial local / LAN TCP target
                 using var tcp = new TcpClient();
                 try

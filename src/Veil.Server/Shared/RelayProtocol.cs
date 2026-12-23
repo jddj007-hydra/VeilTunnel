@@ -32,6 +32,7 @@ internal static class RelayProtocol
     public sealed record Candidate(string Key, string Endpoint, long Expires);
 
     public const byte MsgOpen = 0x01;
+    public const byte MsgRequireDirect = 0x43;
     public const byte MsgStatus = 0x02;
 
     public const byte MsgAgentRegister = 0x20;
@@ -106,12 +107,13 @@ internal static class RelayProtocol
         public string Msg { get; set; } = string.Empty;
     }
 
-    public static byte[] EncodeOpen(string target, bool quic = false, string? udpEndpoint = null)
-        => EncodeJsonFrame(MsgOpen, new OpenRequest { T = target, Quic = udpEndpoint != null ? 2 : quic ? 1 : 0, UdpEndpoint = udpEndpoint });
+    public static byte[] EncodeOpen(string target, bool quic = false, string? udpEndpoint = null, bool strict = false)
+        => EncodeJsonFrame(strict ? MsgRequireDirect : MsgOpen, new OpenRequest { T = target, Quic = udpEndpoint != null ? 2 : quic ? 1 : 0, UdpEndpoint = udpEndpoint });
 
     public static bool TryDecodeOpen(ReadOnlySpan<byte> data, out OpenRequest? req, out string? error)
     {
-        if (!TryDecodeJsonFrame(data, MsgOpen, out req, out error))
+        var type = !data.IsEmpty && data[0] == MsgRequireDirect ? MsgRequireDirect : MsgOpen;
+        if (!TryDecodeJsonFrame(data, type, out req, out error))
             return false;
         if (string.IsNullOrWhiteSpace(req?.T))
         {

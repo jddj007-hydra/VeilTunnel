@@ -40,8 +40,12 @@ public sealed partial class ReverseRelayTests
     [InlineData(null, null, false, false, false, "quic")]
     [InlineData(null, null, true, true, true, "tcp")]
     [InlineData(null, null, false, false, false, "mixed")]
-    public async Task RealWssPairChoosesDataPathAndHonorsRevocation(string? bind, string? remote, bool direct,
-        bool agentStun = false, bool clientStun = false, string scheme = "wss")
+    [InlineData("127.0.0.1", "127.0.0.1", false, false, false, "ws", "relay-only")]
+    [InlineData("127.0.0.1", "127.0.0.2", false, false, false, "tcp", "direct-only")]
+    [InlineData(null, null, true, true, true, "ws", "direct-only")]
+    [InlineData(null, null, true, true, true, "tls", "prefer-direct")]
+    public async Task RealPairChoosesDataPathAndHonorsRevocation(string? bind, string? remote, bool direct,
+        bool agentStun = false, bool clientStun = false, string scheme = "wss", string mode = "auto")
     {
         if (Environment.GetEnvironmentVariable("VEIL_REQUIRE_QUIC") == "1")
             Assert.True(Veil.Client.Core.QuicPath.Supported, "CI requires native QUIC");
@@ -96,10 +100,17 @@ public sealed partial class ReverseRelayTests
             QuicStun = agentStun ? server : null, QuicListenAddress = bind, E2eToken = "paired-test", SiteId = "lab", Token = "agent-test", RelayUrl = (scheme == "mixed" ? web : uri).ToString(), AllowedTargets = [target], Insecure = scheme is "wss" or "tls" or "quic"
         }), app.Services.GetRequiredService<ILogger<AgentWorker>>());
         await agent.StartAsync(ct);
+        if (scheme == "tls")
+        {
+            await using var invalid = new Veil.Client.Core.OutboundLink(false);
+            await Assert.ThrowsAnyAsync<System.Security.Authentication.AuthenticationException>(
+                () => invalid.ConnectAsync(uri, ct));
+        }
         var registry = app.Services.GetRequiredService<VeilRelayRegistry>();
         await WaitUntilAsync(() => registry.OnlineAgentCount == 1, ct);
         var client = new TunnelClient(new ClientOptions
         {
+            Mode = RoutePlanner.Parse(mode),
             QuicStun = clientStun ? server : null, QuicAddress = remote, E2eToken = "paired-test", Server = uri, Site = "lab", User = "test", Token = "client-test", Local = "127.0.0.1:0",
             Remote = target, Insecure = scheme is "wss" or "tls" or "quic", Reconnect = false
         }, new Log(Veil.Client.LogLevel.Info));
@@ -110,6 +121,13 @@ public sealed partial class ReverseRelayTests
             using var tcp = new TcpClient();
             await tcp.ConnectAsync(endpoint, ct);
             var stream = tcp.GetStream();
+            if (mode == "direct-only" && !direct)
+            {
+                try { Assert.Equal(0, await stream.ReadAsync(new byte[1], ct)); }
+                catch (IOException) { }
+                Assert.Equal(0, echo.Accepted);
+                return;
+            }
             await AssertEchoAsync(stream, RandomNumberGenerator.GetBytes(4096), ct);
             var before = registry.ActiveRelayBytes;
             Assert.Equal(1, registry.ActiveSessionCount);

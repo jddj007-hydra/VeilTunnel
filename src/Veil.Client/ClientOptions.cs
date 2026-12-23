@@ -21,6 +21,7 @@ internal sealed class ClientOptions
     /// <summary>Optional extra Zero-Trust E2E secret shared directly with Veil.Agent (Mode D).</summary>
     public string E2eToken { get; init; } = string.Empty;
 
+    public RouteMode Mode { get; init; }
     public string? QuicAddress { get; init; }
     public string? QuicStun { get; init; }
 

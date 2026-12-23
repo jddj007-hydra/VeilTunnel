@@ -16,12 +16,14 @@ internal sealed class TunnelClient
 {
     private readonly ClientOptions _opt;
     private readonly Log _log;
+    private readonly RoutePlanner _routes;
     private TcpListener? _listener;
     private int _activeConnections;
 
     public TunnelClient(ClientOptions opt, Log log)
     {
         _opt = opt;
+        _routes = new RoutePlanner(opt);
         _log = log;
     }
 
@@ -88,7 +90,8 @@ internal sealed class TunnelClient
                 : _opt.ConnectTimeout;
             opCts.CancelAfter(budget);
 
-            var est = await EstablishTunnelAsync(ws, opCts.Token).ConfigureAwait(false);
+            await using var testPath = new QuicPath();
+            var est = await EstablishTunnelAsync(ws, opCts.Token, _routes.Strict ? testPath : null).ConfigureAwait(false);
             if (!est.Ok)
                 return ProbeResult.Fail(est.Error!);
 
@@ -253,6 +256,7 @@ internal sealed class TunnelClient
 
     private async Task<EstablishResult> EstablishTunnelAsync(IFrameLink ws, CancellationToken ct, QuicPath? path = null)
     {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         // Phase 1 & 2 (Mode D only): authenticate to Relay and pair with the site's Agent.
         if (_opt.IsRelayMode)
         {
@@ -324,12 +328,20 @@ internal sealed class TunnelClient
                 hkdfInfo: VeilCrypto.DirectHkdfInfo,
                 ct).ConfigureAwait(false);
 
-            var requestDirect = path != null && _opt.IsRelayMode &&
+            var strict = _opt.IsRelayMode && _routes.Strict;
+            var tryDirect = path != null && _opt.IsRelayMode &&
+                _routes.TryDirect(System.Diagnostics.Stopwatch.GetElapsedTime(started));
+            var requestDirect = tryDirect &&
                 QuicPath.CanAttempt(_opt.QuicAddress, e2eToken, _opt.Server, _opt.Insecure);
-            var mapped = path != null && _opt.IsRelayMode && _opt.QuicAddress == null
-                ? await path.DiscoverAsync(_opt.QuicStun, e2eToken, _opt.Server, _opt.Insecure, ct)
+            var mapped = tryDirect && _opt.QuicAddress == null
+                ? await path!.DiscoverAsync(_opt.QuicStun, e2eToken, _opt.Server, _opt.Insecure, ct)
                 : null;
-            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect, mapped));
+            if (strict && !requestDirect && mapped == null)
+            {
+                crypto.Dispose();
+                return EstablishResult.Fail("direct-only requires a viable QUIC candidate", permanent: true);
+            }
+            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect, mapped, strict));
             await ws.SendAsync(sealedOpen, true, ct).ConfigureAwait(false);
 
             var plainBuf = new byte[4096];
@@ -337,7 +349,7 @@ internal sealed class TunnelClient
             if ((requestDirect || mapped != null) && statusLen > 0 && plainBuf[0] == QuicPath.OfferType)
             {
                 await path!.ChooseAsync(_opt.QuicAddress, plainBuf.AsMemory(0, statusLen), ws, crypto, ct);
-                if (path.Data == null) _log.Info($"QUIC unavailable; using the paired {_opt.Server.Scheme.ToUpperInvariant()} tunnel");
+                if (path.Data == null && !strict) _log.Info($"QUIC unavailable; using the paired {_opt.Server.Scheme.ToUpperInvariant()} tunnel");
                 statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
             }
             else if (mapped != null)
@@ -374,6 +386,11 @@ internal sealed class TunnelClient
                 return EstablishResult.Fail(detail, permanent: perm);
             }
 
+            if (strict && path?.Data == null)
+            {
+                crypto.Dispose();
+                return EstablishResult.Fail("direct-only refused relay data path", permanent: true);
+            }
             return EstablishResult.Success(crypto);
         }
         catch
