@@ -181,6 +181,7 @@ JSON
   run 1 ping -nqc 3 -M do -s 1092 -W 2 10.88.0.2
   run 2 ping -nqc 2 -W 2 10.88.0.1
   if run 1 ping -nqc 1 -M do -s 1093 -W 1 10.88.0.2; then echo 'oversized DF packet escaped'; exit 1; fi
+  head -c 16777216 /dev/urandom > "$tmp/payload/bulk"
   run lan2 python3 -m http.server 12224 --bind 10.61.2.2 --directory "$tmp/payload" >"$tmp/vhttp.log" 2>&1 &
   run lan2 python3 -u - >"$tmp/vudp.log" 2>&1 <<'PY' &
 import socket
@@ -195,8 +196,8 @@ PY
   vcheck() {
     run lan1 ping -nqc 3 -W 2 10.61.2.2
     run lan2 ping -nqc 2 -W 2 10.61.1.2
-    run lan1 curl --noproxy '*' -fsS --max-time 20 -w "VeilNet $1 TCP bytes/s %{speed_download}\\n" -o "$tmp/vreceived" http://10.61.2.2:12224/data
-    cmp "$tmp/payload/data" "$tmp/vreceived"
+    run lan1 curl --noproxy '*' -fsS --max-time 45 -w "VeilNet $1 TCP bytes/s %{speed_download} elapsed=%{time_total}\\n" -o "$tmp/vreceived" http://10.61.2.2:12224/bulk
+    cmp "$tmp/payload/bulk" "$tmp/vreceived"
     run lan1 python3 - <<'PY'
 import socket,os
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
@@ -210,12 +211,35 @@ PY
   }
   vcheck direct
   echo "Verified VeilNet QUIC DATAGRAM through two NATs, virtual peers, MTU and both LANs"
-  run h iptables -I FORWARD -p udp -j DROP
-  wait_for vmode 'via relay'
-  vcheck relay
-  run h iptables -D FORWARD -p udp -j DROP
-  wait_for vmode 'QUIC punched DATAGRAM'
-  vcheck recovered
+  # A rate cap keeps the same verified file in flight during the latency sample.
+  # Check that the transfer is still live after the last ping.
+  run lan1 curl --noproxy '*' -fsS --max-time 60 --limit-rate 1M \
+    -w 'VeilNet sustained elapsed=%{time_total} bytes=%{size_download}\n' \
+    -o "$tmp/sustained" http://10.61.2.2:12224/bulk &
+  downloading=$!
+  wait_for test -s "$tmp/sustained"
+  run lan2 ping -nqc 40 -i 0.2 -W 2 10.61.1.2
+  kill -0 "$downloading"
+  wait "$downloading"
+  cmp "$tmp/payload/bulk" "$tmp/sustained"
+  echo "Verified VeilNet sustained TCP with reverse ICMP"
+  for cycle in 1 2; do
+    start=$SECONDS
+    run h iptables -I FORWARD -p udp -j DROP
+    wait_for vmode 'via relay'
+    echo "VeilNet outage cycle=$cycle fallback=$((SECONDS-start))s"
+    vcheck "relay-$cycle"
+    start=$SECONDS
+    run h iptables -D FORWARD -p udp -j DROP
+    wait_for vmode 'QUIC punched DATAGRAM'
+    echo "VeilNet recovery cycle=$cycle upgrade=$((SECONDS-start))s"
+    vcheck "recovered-$cycle"
+    test "$(grep -c 'direct path confirmed twice' "$tmp/vclient.log")" -eq "$cycle"
+    test "$(run 1 ip route show 10.61.2.0/24 | grep -c 'dev veil0')" -eq 1
+    test "$(run 2 ip route show 10.61.1.0/24 | grep -c 'dev veil0')" -eq 1
+  done
+  grep -E 'VeilNet final txPackets=[1-9].*rxPackets=[1-9]' "$tmp/vclient.log"
+  test "$(grep -c 'VeilNet final' "$tmp/vclient.log")" -ge 4
   echo "Verified VeilNet TLS fallback on active UDP loss and automatic direct recovery"
   kill -KILL "$vpid"
   wait "$vpid" || true

@@ -1,0 +1,30 @@
+{
+  "nodes": {
+    "gateway": {
+      "server": "tls://relay.example.com:8445",
+      "site": "office",
+      "user": "home",
+      "token": "<user-secret>",
+      "e2eToken": "<private-e2e-secret>",
+      "remote": "net://office",
+      "quicStun": "192.0.2.10:3478",
+      "connectionMode": "auto",
+      "probeIntervalSeconds": 30,
+      "reconnect": true,
+      "reconnectDelay": 3,
+      "veilNet": {
+        "interface": "veil0",
+        "address": "10.88.0.1",
+        "peer": "10.88.0.2",
+        "localSubnets": [
+          "192.168.10.0/24"
+        ],
+        "remoteSubnets": [
+          "192.168.20.0/24"
+        ],
+        "mtu": 1120,
+        "datagrams": true
+      }
+    }
+  }
+}
