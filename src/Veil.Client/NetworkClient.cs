@@ -6,6 +6,7 @@ namespace Veil.Client;
 internal sealed partial class TunnelClient
 {
     private readonly VeilNetPlan? _network;
+    private readonly RelayPool? _pool;
 
     private async Task RunNetworkAsync(CancellationToken ct)
     {
@@ -13,15 +14,22 @@ internal sealed partial class TunnelClient
         while (!ct.IsCancellationRequested)
         {
             long started = 0;
-            bool upgrade = false;
+            bool upgrade = false, selected = false;
+            var relay = _opt.Server;
             try
             {
+                if (_pool != null)
+                {
+                    relay = await _pool.SelectAsync(MeasureAsync, _log.Info, ct);
+                    selected = true;
+                    _log.Info($"VeilNet selected relay={relay.Authority}");
+                }
                 await using var owner = new OutboundLink(_opt.Insecure);
                 await using var path = new QuicPath();
                 using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 setup.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, 2 * _opt.ConnectTimeout.TotalSeconds)));
-                var link = await owner.ConnectAsync(_opt.Server, setup.Token);
-                var result = await EstablishTunnelAsync(link, setup.Token, path);
+                var link = await owner.ConnectAsync(relay, setup.Token);
+                var result = await EstablishTunnelAsync(link, setup.Token, path, endpoint: relay);
                 if (!result.Ok) throw new IOException(result.Error);
                 using var crypto = result.Crypto!;
                 var active = result.Network ?? throw new IOException("Missing accepted VeilNet plan");
@@ -32,23 +40,28 @@ internal sealed partial class TunnelClient
                 var run = PacketPump.RunAsync(device, active, link, path, crypto, session.Token, _log.Info);
                 var recover = _routes.Background && path.Data == null && _opt.Reconnect &&
                     _opt.Mode != RouteMode.PreferRelay;
-                var monitor = recover ? WatchUpgradeAsync(recovery, session.Token) : Task.FromResult(false);
+                var tasks = new List<Task> { run };
+                var monitor = recover ? WatchUpgradeAsync(recovery, relay, session.Token) : null;
+                if (monitor != null) tasks.Add(monitor);
+                var quality = _opt.Reconnect ? _pool?.MonitorAsync(relay, MeasureAsync, _log.Info, session.Token) : null;
+                if (quality != null) tasks.Add(quality);
                 try
                 {
-                    if (recover && await Task.WhenAny(run, monitor) == monitor)
+                    var first = await Task.WhenAny(tasks);
+                    if (first == quality && !ct.IsCancellationRequested)
+                        throw new IOException("Repeated relay health failures with a reachable alternative");
+                    if (first == monitor && await monitor!)
                     {
-                        upgrade = await monitor;
-                        if (upgrade) _log.Info("VeilNet direct path confirmed twice, reopening session");
+                        upgrade = true;
+                        _log.Info("VeilNet direct path confirmed twice, reopening session");
                     }
-                    else await run;
                 }
                 finally
                 {
                     // A relay disconnect must interrupt any outstanding probe immediately.
                     session.Cancel();
-                    try { await monitor; }
+                    try { await Task.WhenAll(tasks); }
                     catch (OperationCanceledException) when (session.IsCancellationRequested) { }
-                    finally { await run; }
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -57,6 +70,7 @@ internal sealed partial class TunnelClient
                 _log.Warn($"VeilNet disconnected: {Root(ex).Message}");
             }
             if (!_opt.Reconnect || ct.IsCancellationRequested) break;
+            if (selected && !upgrade) _pool?.Penalize(relay);
             var uptime = started == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(started);
             var delay = recovery.NextDelay(uptime, upgrade, Random.Shared.NextDouble());
             _log.Info($"VeilNet reconnect in {delay.TotalSeconds:0.##}s");
@@ -64,20 +78,36 @@ internal sealed partial class TunnelClient
         }
     }
 
-    private async Task<bool> WatchUpgradeAsync(NetworkRecovery recovery, CancellationToken ct)
+    private async Task<bool> WatchUpgradeAsync(NetworkRecovery recovery, Uri relay, CancellationToken ct)
     {
         var delay = TimeSpan.FromSeconds(Math.Clamp(_opt.ProbeIntervalSeconds, 10, 3600));
         while (!ct.IsCancellationRequested)
         {
             await Task.Delay(delay, ct);
             var candidate = _routes.Current;
-            var success = await CheckUpgradeAsync(ct);
+            var success = await CheckUpgradeAsync(relay, ct);
             if (recovery.Observe(candidate, success)) return true;
         }
         return false;
     }
 
-    private async Task<bool> CheckUpgradeAsync(CancellationToken ct)
+    private async Task<double?> MeasureAsync(Uri relay, CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_opt.ConnectTimeout.TotalSeconds, 1, 5)));
+        var start = Stopwatch.GetTimestamp();
+        try
+        {
+            await using var owner = new OutboundLink(false);
+            var link = await owner.ConnectAsync(relay, budget.Token);
+            var result = await EstablishTunnelAsync(link, budget.Token, endpoint: relay, health: true);
+            result.Crypto?.Dispose();
+            return result.Ok ? Stopwatch.GetElapsedTime(start).TotalMilliseconds : null;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested) { return null; }
+    }
+
+    private async Task<bool> CheckUpgradeAsync(Uri relay, CancellationToken ct)
     {
         try
         {
@@ -85,8 +115,8 @@ internal sealed partial class TunnelClient
             budget.CancelAfter(TimeSpan.FromSeconds(15));
             await using var owner = new OutboundLink(_opt.Insecure);
             await using var path = new QuicPath();
-            var link = await owner.ConnectAsync(_opt.Server, budget.Token);
-            var result = await EstablishTunnelAsync(link, budget.Token, path, probe: true);
+            var link = await owner.ConnectAsync(relay, budget.Token);
+            var result = await EstablishTunnelAsync(link, budget.Token, path, probe: true, endpoint: relay);
             result.Crypto?.Dispose();
             return result.Ok && path.Data != null;
         }

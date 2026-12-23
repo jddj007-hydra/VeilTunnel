@@ -32,6 +32,7 @@ internal static class RelayProtocol
     public sealed record Candidate(string Key, string Endpoint, long Expires);
 
     public const byte MsgOpen = 0x01;
+    public const byte MsgNetworkHealth = 0x45;
     public const byte MsgProbeDirect = 0x44;
     public const byte MsgRequireDirect = 0x43;
     public const byte MsgStatus = 0x02;
@@ -116,14 +117,14 @@ internal static class RelayProtocol
     }
 
     public static byte[] EncodeOpen(string target, bool quic = false, string? udpEndpoint = null, bool strict = false,
-        bool probe = false, string? candidate = null, string? networkPlan = null, bool datagrams = false)
-        => EncodeJsonFrame(probe ? MsgProbeDirect : strict ? MsgRequireDirect : MsgOpen,
+        bool probe = false, string? candidate = null, string? networkPlan = null, bool datagrams = false, bool health = false)
+        => EncodeJsonFrame(health ? MsgNetworkHealth : probe ? MsgProbeDirect : strict ? MsgRequireDirect : MsgOpen,
             new OpenRequest { T = target, Quic = udpEndpoint != null ? 2 : quic ? (candidate == "ipv6" ? 3 : 1) : 0,
                 UdpEndpoint = udpEndpoint, Candidate = candidate, NetworkPlan = networkPlan, Datagrams = datagrams });
 
     public static bool TryDecodeOpen(ReadOnlySpan<byte> data, out OpenRequest? req, out string? error)
     {
-        var type = !data.IsEmpty && data[0] is MsgRequireDirect or MsgProbeDirect ? data[0] : MsgOpen;
+        var type = !data.IsEmpty && data[0] is MsgRequireDirect or MsgProbeDirect or MsgNetworkHealth ? data[0] : MsgOpen;
         if (!TryDecodeJsonFrame(data, type, out req, out error))
             return false;
         if (string.IsNullOrWhiteSpace(req?.T))

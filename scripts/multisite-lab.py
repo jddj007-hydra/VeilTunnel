@@ -17,6 +17,7 @@ ns = {s: f"vm-{os.getpid()}-{s}" for s in sites + "r"}
 ip = {s: f"172.28.92.{i}" for i, s in enumerate("rabc", 1)}
 lan = {s: f"10.9.{i}.1" for i, s in enumerate(sites, 1)}
 primary = f"tcp://{ip['r']}:18901"
+backup = f"tcp://{ip['r']}:18902"
 
 
 def run(s, *cmd, check=True):
@@ -96,15 +97,16 @@ def serve(s, extra=False):
              for e in edges if e.endswith(s)]
     if extra:
         peers[0]["VeilNet"]["LocalSubnets"].append("10.9.2.2/32")
-    cfg = dict(RelayUrl=primary, SiteId=s, Token="site-" + s, QuicListenAddress=ip[s],
+    cfg = dict(RelayUrl=primary, AdditionalRelays=[backup], ReconnectMaxDelay="00:00:04",
+               SiteId=s, Token="site-" + s, QuicListenAddress=ip[s],
                AllowedTargets=[p["Target"] for p in peers], NetworkPeers=peers)
     launch(s, "agent-" + s, agent + "/veil-agent.dll", {"VeilAgent": cfg})
 
 
-def dial(s):
-    nodes = {e: dict(server=primary, site=e[1], user=e, token="user-" + e,
+def dial(s, mode="direct-only"):
+    nodes = {e: dict(server=primary, additionalRelays=[backup], site=e[1], user=e, token="user-" + e,
                      remote="net://" + e, e2eToken="only-" + e, veilNet=plan(e, s),
-                     quicAddress=ip[e[1]], connectionMode="direct-only", reconnectDelay=1)
+                     quicAddress=ip[e[1]], connectionMode=mode, reconnectDelay=1)
              for e in edges if e.startswith(s)}
     launch(s, "client-" + s, client + "/veil.dll", {"nodes": nodes}, "up" if s == "a" else "bc")
 
@@ -120,6 +122,33 @@ def online():
 
 def ping(s, t):
     run(s, "ping", "-nqc", "2", "-i", ".2", "-W", "2", "-I", lan[s], lan[t])
+
+
+def failover(old, new):
+    server(new)
+    wait(lambda: (work / f"{new}.log").read_text().count("agent online site=") >= 2,
+         "missing standby registrations")
+    before = {s: (work / f"client-{s}.log").stat().st_size for s in "ab"}
+    start_time = time.monotonic()
+    stop(str(old))
+
+    def switched():
+        for s in "ab":
+            fresh = (work / f"client-{s}.log").read_bytes()[before[s]:].decode(errors="replace")
+            if fresh.count(f"selected relay={ip['r']}:{new}") < (2 if s == "a" else 1):
+                return False
+            for e in edges:
+                if e.startswith(s):
+                    mode = "relay" if s == "b" else "QUIC direct DATAGRAM"
+                    if f"v{e} active via {mode}" not in fresh:
+                        return False
+        return online()
+
+    wait(switched, "did not reauthorize all edges on surviving relay", limit=75)
+    elapsed = time.monotonic() - start_time
+    for s, t in itertools.permutations(sites, 2):
+        ping(s, t)
+    print(f"Verified relay {old} -> {new} in {elapsed:.2f}s with two strict direct edges and one relay-only", flush=True)
 
 
 def exercise():
@@ -146,6 +175,12 @@ def exercise():
         assert bool(route("a", "10.9.2.2")) == extra
         ping("a", "b")
     print("Verified dynamic route addition, withdrawal and edge isolation", flush=True)
+    stop("client-b")
+    wait(lambda: not route("c", lan["b"]), "stale relay-only test route")
+    dial("b", "relay-only")
+    wait(online, "relay-only edge")
+    failover(18901, 18902)
+    failover(18902, 18901)
 
 
 os.umask(0o077)

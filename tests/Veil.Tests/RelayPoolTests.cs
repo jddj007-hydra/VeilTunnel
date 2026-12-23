@@ -1,3 +1,4 @@
+using Veil.Client;
 using Veil.Client.Core;
 using Xunit;
 
@@ -5,6 +6,26 @@ namespace Veil.Tests;
 
 public class RelayPoolTests
 {
+    [Fact]
+    public async Task PreferReachableFastPathsAndAvoidRecentlyBrokenSessions()
+    {
+        var a = new Uri("tls://one.example:8445");
+        var b = new Uri("tls://two.example:8445");
+        var pool = new RelayPool([a, b]);
+        double? fast = 5, slow = 80;
+        Task<Uri> Select() => pool.SelectAsync((url, _) => Task.FromResult(url == a ? fast : slow),
+            _ => { }, CancellationToken.None);
+        Assert.Equal(a, await Select());
+        pool.Penalize(a);
+        Assert.Equal(b, await Select());
+        slow = null;
+        Assert.Equal(a, await Select());
+        fast = null;
+        await Assert.ThrowsAsync<IOException>(Select);
+        slow = 10;
+        Assert.Equal(b, await Select());
+    }
+
     [Fact]
     public void TrustedRelayListIsBoundedAndCannotDowngrade()
     {

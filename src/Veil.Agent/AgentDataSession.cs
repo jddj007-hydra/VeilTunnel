@@ -171,6 +171,15 @@ internal sealed class AgentDataSession
                     return;
                 }
 
+                // Check the complete authorized path without opening a device,
+                // dialing a target or competing with an existing QUIC session.
+                if (plainBuf[0] == RelayProtocol.MsgNetworkHealth)
+                {
+                    if (plan != null)
+                        await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, plan.Confirmation, sessionCts.Token);
+                    return;
+                }
+
                 // Negotiate only inside the authorized E2E session. Exactly one target dial follows.
                 await using var path = new QuicPath();
                 path.UseDatagrams = plan != null && networkOptions!.Datagrams && open.Datagrams && QuicDatagramLink.Available;
