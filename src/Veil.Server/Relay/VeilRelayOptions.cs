@@ -8,6 +8,8 @@ namespace Veil.Server.Relay;
 /// </summary>
 public sealed class VeilRelayOptions
 {
+    public MeshHubOptions? Mesh { get; set; }
+
     public const string SectionName = "VeilRelay";
 
     /// <summary>WebSocket endpoint path shared by agents and clients. Default: /api/v1/stream</summary>
@@ -51,6 +53,9 @@ public sealed class VeilRelayOptions
 
 public sealed class RelaySiteOptions
 {
+    /// <summary>Optional public key observed on the hub Mesh interface.</summary>
+    public string WgPublicKey { get; set; } = string.Empty;
+
     /// <summary>Unique site identifier (e.g. "zhihui-01").</summary>
     public string Id { get; set; } = string.Empty;
 

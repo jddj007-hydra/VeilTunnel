@@ -231,6 +231,7 @@ public sealed class VeilRelayMiddleware
                 RelayProtocol.EncodeStatus(RelayProtocol.StatusOk, "registered"),
                 agentCts.Token).ConfigureAwait(false);
 
+            handle.MeshReady = req.Mesh;
             _logger.LogInformation(
                 "[{Conn}] agent online site={Site} host={Host} ip={Ip} targets=[{Targets}]",
                 connId,

@@ -24,7 +24,7 @@ namespace Veil.Tests;
 /// Full end-to-end integration tests for Mode D (Reverse Relay):
 ///   TCP app → Veil.Client → Kestrel Veil.Relay ← outbound Veil.Agent → mock TCP server (RDP/SSH).
 /// </summary>
-public sealed class ReverseRelayTests
+public sealed partial class ReverseRelayTests
 {
     [Fact]
     public async Task EndToEnd_RdpAndSshAclIsolation_LargeBurstPayload_AndAdminStatus()
