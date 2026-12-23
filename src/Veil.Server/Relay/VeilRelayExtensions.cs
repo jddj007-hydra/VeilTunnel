@@ -18,6 +18,7 @@ public static class VeilRelayExtensions
         Action<VeilRelayOptions>? configure = null)
     {
         services.AddSingleton<VeilRelayRegistry>();
+        services.AddHostedService<MeshPublisher>();
         var builder = services.AddOptions<VeilRelayOptions>();
         if (configure is not null)
             builder.Configure(configure);
@@ -30,6 +31,7 @@ public static class VeilRelayExtensions
         string sectionName = VeilRelayOptions.SectionName)
     {
         services.AddSingleton<VeilRelayRegistry>();
+        services.AddHostedService<MeshPublisher>();
         services.Configure<VeilRelayOptions>(configuration.GetSection(sectionName));
         return services;
     }
