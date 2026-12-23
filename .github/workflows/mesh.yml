@@ -1,15 +1,15 @@
 name: Mesh Linux
 on:
   push:
-    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet]
+    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet, feat/veilnet-gateways]
   pull_request:
-    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports]
+    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet]
 permissions:
   contents: read
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v4
         with:
