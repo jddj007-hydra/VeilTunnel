@@ -33,14 +33,13 @@ internal sealed class QuicPath : IAsyncDisposable
     public static bool Supported => QuicConnection.IsSupported && QuicListener.IsSupported;
 
     public static bool CanAttempt(string? address, string? token, Uri relay, bool insecure) =>
-        !string.IsNullOrWhiteSpace(token) && relay.Scheme == "wss" && (!insecure || relay.IsLoopback)
+        RelayPolicy.CanCoordinate(relay, token, insecure)
         && IPAddress.TryParse(address, out var ip) && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any)
         && !ip.IsIPv6Multicast && Supported;
 
     public async Task<string?> DiscoverAsync(string? stun, string? token, Uri relay, bool insecure, CancellationToken ct)
     {
-        if (StunBinding.Server(stun) is not { } server || string.IsNullOrWhiteSpace(token) ||
-            relay.Scheme != "wss" || (insecure && !relay.IsLoopback) || !Supported) return null;
+        if (StunBinding.Server(stun) is not { } server || !RelayPolicy.CanCoordinate(relay, token, insecure) || !Supported) return null;
         _udp = await UdpPunch.CreateAsync(server, relay.IsLoopback, ct);
         return _udp?.Mapped.ToString();
     }
@@ -75,7 +74,7 @@ internal sealed class QuicPath : IAsyncDisposable
         }
         catch (Exception ex) when (ex is QuicException or System.Net.Sockets.SocketException or PlatformNotSupportedException)
         {
-            return; // No offer was sent. Ordinary paired WSS.
+            return; // No offer was sent. Ordinary paired relay.
         }
 
         await using var ownedListener = listener;
@@ -171,7 +170,7 @@ internal sealed class QuicPath : IAsyncDisposable
         finally { CryptographicOperations.ZeroMemory(offer.Ticket); }
 
         ct.ThrowIfCancellationRequested();
-        // Commit WSS before waiting on native QUIC teardown.
+        // Commit relay before waiting on native QUIC teardown.
         await SendAsync(control, crypto, new byte[] { SelectType, Data == null ? (byte)0 : (byte)1 }, ct);
         if (Data == null) await DisposeAsync();
     }
@@ -228,7 +227,7 @@ internal sealed class QuicPath : IAsyncDisposable
         await ws.SendAsync(crypto.Seal(plain), true, ct);
 
     // Relay owns the authorization lease even after upgrade. Only liveness bytes
-    // cross WSS. Losing this session or its heartbeat stops the data pumps.
+    // cross relay. Losing this session or its heartbeat stops the data pumps.
     public static async Task WatchAsync(IFrameLink control, CancellationTokenSource session)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(session.Token);

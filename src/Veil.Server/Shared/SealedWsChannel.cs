@@ -1,4 +1,4 @@
-using System.Net.WebSockets;
+
 
 #if VEIL_CLIENT_CORE
 namespace Veil.Client.Core;
@@ -12,7 +12,7 @@ namespace Veil.Core;
 /// </summary>
 internal sealed class SealedChannel : IDisposable
 {
-    private readonly IFrameLink _ws;
+    private readonly IFrameLink _link;
     private readonly VeilCrypto _crypto;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly byte[] _sealedRecvBuf;
@@ -20,7 +20,7 @@ internal sealed class SealedChannel : IDisposable
 
     public SealedChannel(IFrameLink ws, VeilCrypto crypto, int maxPlaintextBytes = 64 * 1024)
     {
-        _ws = ws;
+        _link = ws;
         _crypto = crypto;
         _sealedRecvBuf = new byte[maxPlaintextBytes + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
     }
@@ -34,7 +34,7 @@ internal sealed class SealedChannel : IDisposable
         try
         {
             var frame = _crypto.Seal(plaintext.Span);
-            await _ws.SendAsync(frame, endOfMessage: true, ct).ConfigureAwait(false);
+            await _link.SendAsync(frame, endOfMessage: true, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -46,7 +46,7 @@ internal sealed class SealedChannel : IDisposable
     public async Task<int> ReceiveSealedAsync(byte[] plainDst, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var result = await FrameIo.ReceiveFullMessageAsync(_ws, _sealedRecvBuf, ct).ConfigureAwait(false);
+        var result = await FrameIo.ReceiveFullMessageAsync(_link, _sealedRecvBuf, ct).ConfigureAwait(false);
         if (result.Closed)
             return -1;
         if (result.Count == 0)

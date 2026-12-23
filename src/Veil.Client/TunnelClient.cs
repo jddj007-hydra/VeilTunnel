@@ -337,7 +337,7 @@ internal sealed class TunnelClient
             if ((requestDirect || mapped != null) && statusLen > 0 && plainBuf[0] == QuicPath.OfferType)
             {
                 await path!.ChooseAsync(_opt.QuicAddress, plainBuf.AsMemory(0, statusLen), ws, crypto, ct);
-                if (path.Data == null) _log.Info("QUIC unavailable; using the paired WSS tunnel");
+                if (path.Data == null) _log.Info($"QUIC unavailable; using the paired {_opt.Server.Scheme.ToUpperInvariant()} tunnel");
                 statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
             }
             else if (mapped != null)
