@@ -175,9 +175,9 @@ check_lans
 
 # Simulate a systemd ExecStopPost on a killed agent, then restart it.
 agent_pid=$(ip netns pids "$ns-1" | while read -r pid; do
-  if [[ $(cat "/proc/$pid/comm") == dotnet ]]; then echo "$pid"; fi
+  if grep -zFxq -- "$agent/veil-agent.dll" "/proc/$pid/cmdline"; then echo "$pid"; fi
 done)
-[[ "$agent_pid" =~ ^[0-9]+$ ]]
+[[ "$agent_pid" =~ ^[0-9]+$ ]] || { echo "Expected one lab agent in site 1" >&2; exit 1; }
 kill -KILL "$agent_pid"
 run 1 ip -4 route del 10.60.2.0/24 dev mesh metric 42 proto 242
 run 1 ip route get 10.60.2.2 from 10.60.1.2 iif inside | grep -q 'dev wg0 '
@@ -188,7 +188,7 @@ echo "Verified cleanup hook and recovery after SIGKILL"
 
 # Control loss must revoke only the preferred routes.
 for pid in $(ip netns pids "$ns-h"); do
-  if [[ $(cat "/proc/$pid/comm") == dotnet ]]; then kill "$pid"; fi
+  if grep -zFxq -- "$relay/veil-relay.dll" "/proc/$pid/cmdline"; then kill "$pid"; fi
 done
 wait_for path_is wg0
 check_lans
