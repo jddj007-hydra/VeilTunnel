@@ -52,7 +52,7 @@ public sealed partial class ReverseRelayTests
             Assert.True(Veil.Client.Core.QuicPath.Supported, "CI requires native QUIC");
         if (scheme == "quic" && !Veil.Client.Core.QuicPath.Supported) return;
         direct &= Veil.Client.Core.QuicPath.Supported;
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = cts.Token;
         using var stun = StunTests.Local();
         var server = stun.Client.LocalEndPoint!.ToString();
@@ -64,7 +64,8 @@ public sealed partial class ReverseRelayTests
         var reflect = ReflectAsync();
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var cert = new X509Certificate2(ephemeral.Export(X509ContentType.Pfx));
         using var echo = new TcpEchoServer();
         var target = $"127.0.0.1:{echo.Start(ct)}";
         using var pem = new TempPem(cert, key);
@@ -142,6 +143,22 @@ public sealed partial class ReverseRelayTests
             var delta = registry.ActiveRelayBytes - before;
             if (direct) Assert.InRange(delta, 0, 128);
             else Assert.True(delta >= 512 * 1024, $"Expected WSS forwarding, got {delta}");
+            if (scheme == "quic")
+            {
+                using (var second = new TcpClient())
+                {
+                    await second.ConnectAsync(endpoint, ct);
+                    await AssertEchoAsync(second.GetStream(), RandomNumberGenerator.GetBytes(8192), ct);
+                    Assert.Equal(2, Veil.Client.Core.QuicRelay.ActiveStreams(uri, true));
+                    Assert.Equal(2, registry.ActiveSessionCount);
+                }
+                await AssertEchoAsync(stream, RandomNumberGenerator.GetBytes(1024), ct);
+            }
+            if (Environment.GetEnvironmentVariable("VEIL_BENCHMARK") is { Length: > 0 } output &&
+                mode == "auto" && !background && (direct || (!agentStun && !clientStun && bind == null && remote == null)))
+            {
+                await MeasureEchoAsync(stream, output, $"{scheme}/{(direct ? clientStun ? "punched" : "direct" : "relay")}", ct);
+            }
             registry.ReconcileConfig(new VeilRelayOptions
             {
                 Sites = [new() { Id = "lab", Token = "agent-test" }], Users = []
@@ -159,6 +176,33 @@ public sealed partial class ReverseRelayTests
             try { await run; } catch (OperationCanceledException) { }
             await agent.StopAsync(CancellationToken.None);
         }
+    }
+
+    private static async Task MeasureEchoAsync(NetworkStream stream, string output, string kind, CancellationToken ct)
+    {
+        var timer = new System.Diagnostics.Stopwatch();
+        var packet = RandomNumberGenerator.GetBytes(32);
+        var read = new byte[32];
+        var latency = new List<double>();
+        for (int i = 0; i < 25; i++)
+        {
+            timer.Restart();
+            await stream.WriteAsync(packet, ct);
+            await stream.ReadExactlyAsync(read, ct);
+            latency.Add(timer.Elapsed.TotalMilliseconds);
+            Assert.Equal(packet, read);
+        }
+        latency.Sort();
+        var payload = RandomNumberGenerator.GetBytes(4 * 1024 * 1024);
+        var received = new byte[payload.Length];
+        timer.Restart();
+        var write = stream.WriteAsync(payload.AsMemory(), ct).AsTask();
+        await stream.ReadExactlyAsync(received, ct);
+        await write;
+        timer.Stop();
+        Assert.Equal(payload, received);
+        var row = FormattableString.Invariant($"BENCH {kind} p50={latency[12]:F3}ms p95={latency[23]:F3}ms echo={4 / timer.Elapsed.TotalSeconds:F2}MiB/s");
+        await File.AppendAllTextAsync(output, row + Environment.NewLine, ct);
     }
 
     private sealed class TempPem : IDisposable

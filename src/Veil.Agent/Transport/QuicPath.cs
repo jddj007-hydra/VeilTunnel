@@ -52,7 +52,11 @@ internal sealed class QuicPath : IAsyncDisposable
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=veil-session", key, HashAlgorithmName.SHA256);
-        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5));
+        using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5));
+        // Schannel requires a key container for TLS server credentials.
+        using var windowsCert = OperatingSystem.IsWindows()
+            ? new X509Certificate2(ephemeral.Export(X509ContentType.Pfx)) : null;
+        var cert = windowsCert ?? ephemeral;
         QuicListener listener;
         try
         {

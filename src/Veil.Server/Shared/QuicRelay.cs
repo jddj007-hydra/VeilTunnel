@@ -24,6 +24,11 @@ internal static class QuicRelay
     private static readonly object Gate = new();
     private static readonly Dictionary<(Uri, bool), Entry> Active = new();
 
+    internal static int ActiveStreams(Uri uri, bool insecure)
+    {
+        lock (Gate) return Active.GetValueOrDefault((uri, insecure))?.Users ?? 0;
+    }
+
     internal static async Task<IFrameLink> DialAsync(Uri uri, SslClientAuthenticationOptions tls, bool insecure, CancellationToken ct)
     {
         if (!QuicConnection.IsSupported) throw new PlatformNotSupportedException("QUIC relay unavailable");

@@ -36,9 +36,12 @@ internal sealed class NativeRelayService(
         if (config.MaxConnections is < 1 or > 65536) throw new ArgumentException("Invalid Native.MaxConnections");
         using var capacity = _slots = new SemaphoreSlim(config.MaxConnections);
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        using var cert = config.Tls != null || config.Quic != null
+        using var source = config.Tls != null || config.Quic != null
             ? X509Certificate2.CreateFromPemFile(config.Certificate!, config.PrivateKey!) : null;
 
+        using var windowsCert = OperatingSystem.IsWindows() && source != null
+            ? new X509Certificate2(source.Export(X509ContentType.Pfx)) : null;
+        var cert = windowsCert ?? source;
         var servers = new List<Task>();
         if (config.Tcp != null) servers.Add(ListenTcpAsync(config.Tcp, null, shutdown.Token));
         if (config.Tls != null) servers.Add(ListenTcpAsync(config.Tls, cert!, shutdown.Token));
