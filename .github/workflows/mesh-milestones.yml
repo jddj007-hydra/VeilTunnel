@@ -1,0 +1,28 @@
+name: Initialize Veil Mesh milestones
+on:
+  push:
+    branches: [feat/mesh-wireguard-direct]
+    paths: [.github/workflows/mesh-milestones.yml]
+permissions:
+  issues: write
+jobs:
+  milestones:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ensure milestone titles exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          api="repos/$GITHUB_REPOSITORY/milestones"
+          ensure() {
+            if ! gh api "$api?state=all&per_page=100" --jq '.[].title' | grep -Fxq "$1"; then
+              gh api -X POST "$api" -f title="$1" -f description="$2" --jq '[.number,.title] | @tsv'
+            fi
+          }
+          ensure 'M1 · WireGuard 直连验证' '在独立测试地址验证两端握手，保留原有业务路由。'
+          ensure 'M2 · 双站点路由与故障回退' '以显式授权的子网试运行直连，失效时恢复原有中继。'
+          ensure 'M3 · 多站点 Mesh' '按站点授权管理多条独立链路，验证隔离与撤销。'
+          ensure 'M4 · Veil TCP 直连' '为形态 D 增加可选的 QUIC 直连，保留 WSS 回退。'
+          gh api "$api" --jq '.[] | [.number,.title] | @tsv'
