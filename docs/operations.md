@@ -38,7 +38,9 @@ python3 -B deploy/multisite/discover.py \
   --source https://admin-b.example.com/admin/sites /secure/b.token --watch 15
 ```
 
-支持 1–4 个来源，每轮输出一行 JSON。onlineVia 按命令行顺序从 1 编号，仅计入已启用且在线的站点。空数组表示当前可查询的目录均未报告在线。unavailable 列出不可用来源，无法据此推断它负责的站点均已下线。去掉 --watch 后查询一次，任一来源失败时返回 2。目录只展示 Relay 已知站点，不会据此下发凭据、建立信任或修改路由。
+支持 1–4 个来源，每轮输出一行 JSON。站点 ID 与 Relay 一样忽略大小写，显示时沿用第一个有效来源的写法。onlineVia 按命令行顺序从 1 编号，仅计入已启用且在线的站点。空数组表示当前可查询的目录均未报告在线。
+
+unavailable 列出不可用来源。单个目录含重复 ID，或 enabled、online 缺失或不是布尔值时，整份目录不参与本轮合并，其他来源仍有效。无法据此推断该来源负责的站点均已下线。去掉 --watch 后查询一次，任一来源失败时返回 2。目录只展示 Relay 已知站点，不会据此下发凭据、建立信任或修改路由。
 
 ## 生成、轮换和撤销
 

@@ -42,12 +42,17 @@ def fetch(entry):
         rows = json.loads(raw)["sites"]
         if not isinstance(rows, list):
             raise ValueError("expected site list")
-        result = {}
+        result, seen = {}, set()
         for row in rows:
-            name = row["id"]
-            if not NAME.fullmatch(name) or name in result:
+            name, enabled, online = row["id"], row["enabled"], row["online"]
+            if not NAME.fullmatch(name) or name.lower() in seen:
                 raise ValueError("invalid site")
-            result[name] = row["online"] is True and row["enabled"] is True
+            if type(enabled) is not bool or type(online) is not bool:
+                raise ValueError("invalid site status")
+            # Relay's registry compares IDs without case. Reject an ambiguous
+            # source before applying any of its rows to the combined view.
+            seen.add(name.lower())
+            result[name] = enabled and online
         return result
     finally:
         conn.close()
@@ -60,15 +65,14 @@ def discover(entries):
         for i, task in enumerate(tasks, 1):
             try:
                 rows = task.result()
-            except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            except (OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException):
                 unavailable.append(i)
                 continue
             for name, online in rows.items():
-                paths = sites.setdefault(name, [])
+                site = sites.setdefault(name.lower(), {"id": name, "onlineVia": []})
                 if online:
-                    paths.append(i)
-    return {"unavailable": unavailable, "sites": [
-        {"id": k, "onlineVia": v} for k, v in sorted(sites.items())]}
+                    site["onlineVia"].append(i)
+    return {"unavailable": unavailable, "sites": [sites[k] for k in sorted(sites)]}
 
 
 if __name__ == "__main__":
