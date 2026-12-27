@@ -19,7 +19,7 @@ start_service() {
     if [ "$role" = agent ]; then
         procd_set_param command "$base/bin/veil-agent" --config "$config"
     else
-        procd_set_param command "$base/bin/veil" --config "$config" gateway
+        procd_set_param command "$base/bin/veil" --config "$config" up
     fi
     procd_set_param env HOME=/root DOTNET_EnableDiagnostics=0 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
     procd_set_param file "$config"

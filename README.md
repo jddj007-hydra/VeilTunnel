@@ -1,5 +1,7 @@
 # Veil
 
+> [VeilNet 运维与切换验证](docs/operations.md)（实验性）涵盖跨平台预检、多 Relay 站点发现、集中配置和密钥轮换、网卡保留与 WireGuard 对照测试。
+
 > [VeilNet 多站点组网、动态路由与多中继容灾](docs/multisite.md)（实验性）提供三站点配置生成器、Linux systemd 模板和长稳测试。
 
 > [VeilNet 双站点虚拟组网](docs/veilnet.md)（实验性）可使用 Linux TUN 或 Windows Wintun 双向转发 IPv4，支持 QUIC DATAGRAM 直连与中继回退。两端均无需安装 WireGuard。另见 [Linux ARM64、x64 和 OpenWrt 部署指南](docs/gateways.md)。

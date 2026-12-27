@@ -52,13 +52,15 @@ JSON
 cat > "$tmp/client.json" <<'JSON'
 {"nodes":{"gateway":{"site":"arm","user":"lab","token":"lab-client","server":"tcp://172.28.91.1:18489",
 "remote":"net://lab","e2eToken":"test-private-key","quicAddress":"172.28.91.1","connectionMode":"direct-only",
-"reconnect":false,"veilNet":{"address":"10.87.0.2","peer":"10.87.0.1","datagrams":true}}}}
+"reconnect":true,"reconnectDelay":1,"veilNet":{"address":"10.87.0.2","peer":"10.87.0.1","datagrams":true}}}}
 JSON
 run a "$dotnet" "$relay/veil-relay.dll" --config "$tmp/relay.json" --urls http://127.0.0.1:18090 >"$tmp/relay.log" 2>&1 &
 wait_for grep -q 'Now listening' "$tmp/relay.log"
 agent=("$tmp/veilnet-agent-$rid/bin/veil-agent" --config "$tmp/agent.json")
 client=("$tmp/veilnet-client-$rid/bin/veil" --config "$tmp/client.json" gateway)
 if [[ -n $root ]]; then
+  sed 's/192.0.2.10/198.51.100.10/g' deploy/multisite/topology.example.json >"$tmp/site-plan.json"
+  python3 -B deploy/multisite/manage.py "$tmp/site-plan.json" "$tmp/mesh"
   ow=(chroot "$root" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DOTNET_EnableDiagnostics=0)
   for role in agent client; do
     name="veilnet-$role-$rid"
@@ -68,13 +70,17 @@ if [[ -n $root ]]; then
     cfg="$root/etc/veilnet/$role.json"
     install -m 600 "$tmp/$name/$role.example.json" "$cfg"
     if "${ow[@]}" "/etc/init.d/veilnet-$role" check >/dev/null 2>&1; then exit 1; fi
+    site=home
+    if [[ $role == agent ]]; then site=lab; fi
+    install -m 600 "$tmp/mesh/$site/$role.json" "$cfg"
+    "${ow[@]}" "/etc/init.d/veilnet-$role" check
     install -m 644 "$tmp/$role.json" "$cfg"
     if "${ow[@]}" "/etc/init.d/veilnet-$role" check >/dev/null 2>&1; then exit 1; fi
     chmod 600 "$cfg"
     "${ow[@]}" "/etc/init.d/veilnet-$role" check
   done
   agent=("${ow[@]}" /opt/veilnet-agent/bin/veil-agent --config /etc/veilnet/agent.json)
-  client=("${ow[@]}" /opt/veilnet-client/bin/veil --config /etc/veilnet/client.json gateway)
+  client=("${ow[@]}" /opt/veilnet-client/bin/veil --config /etc/veilnet/client.json up)
 fi
 ip netns exec "$ns-a" "${agent[@]}" >"$tmp/agent.log" 2>&1 &
 agent_pid=$!
@@ -106,6 +112,8 @@ if [[ -n $root ]]; then
     test ! -e "$root/etc/init.d/veilnet-$role"
     test ! -e "$root/opt/veilnet-$role"
   done
-  echo "Verified OpenWrt $rid install, permission checks, offline removal and config retention"
+  echo "Verified OpenWrt $rid install, multi-peer preflight, permission checks and config retention"
+else
+  bash scripts/systemd-lab.sh "$tmp" "$rid" "$ns"
 fi
 echo "Verified $rid native $(uname -m) TUN, QUIC DATAGRAM, bidirectional ping, 4 MiB TCP and cleanup"

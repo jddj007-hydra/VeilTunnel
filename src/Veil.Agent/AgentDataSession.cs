@@ -222,7 +222,11 @@ internal sealed class AgentDataSession
 
                 if (plan != null)
                 {
-                    using var device = await plan.OpenAsync(sessionCts.Token);
+                    // The local profile selects the credential. Only the same
+                    // authenticated user, network and negotiated prefixes may resume.
+                    var identity = $"{requested}|{plan.Contract}|{_dial.User}";
+                    using var device = await networkOptions!.Slot.AcquireAsync(identity,
+                        TimeSpan.FromSeconds(networkOptions.InterfaceHoldSeconds), plan.OpenAsync, sessionCts.Token);
                     await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, plan.Confirmation, sessionCts.Token);
                     sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
                     _logger.LogInformation("[{Sid}] VeilNet active via {Transport}", sid, PacketPump.Mode(path));

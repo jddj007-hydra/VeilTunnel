@@ -48,7 +48,7 @@ internal static class PacketPump
         bool datagrams = data is QuicDatagramLink;
         using var interrupt = datagrams ? stop.Register(data.Abort) : default;
         var stats = new PacketStats();
-        const int capacity = 64;
+        int capacity = plan.SendQueueCapacity;
         var outbound = Channel.CreateBounded<(byte[] Packet, int Length)>(new BoundedChannelOptions(capacity)
             { SingleReader = true, SingleWriter = true });
         // Each buffer has exactly one owner. Read the TUN directly into the next

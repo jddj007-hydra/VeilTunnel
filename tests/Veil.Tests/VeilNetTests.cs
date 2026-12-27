@@ -106,6 +106,26 @@ public class VeilNetTests
         Assert.Throws<ArgumentException>(() => new VeilNetPlan(o));
     }
 
+    [Fact]
+    public void QueueBudgetIsBoundedAndLocalAcrossNegotiation()
+    {
+        var cfg = Config();
+        cfg.DynamicRoutes = true;
+        Assert.Equal(128, new VeilNetPlan(cfg).SendQueueCapacity);
+        foreach (var invalid in new[] { 7, 513 })
+        {
+            cfg.SendQueueCapacity = invalid;
+            Assert.Throws<ArgumentException>(() => new VeilNetPlan(cfg));
+        }
+        var hello = $"routes/1|{cfg.Mtu}|{cfg.Peer}|{cfg.Address}|";
+        foreach (var capacity in new[] { 8, 512 })
+        {
+            cfg.SendQueueCapacity = capacity;
+            var active = new VeilNetPlan(cfg).Negotiate(hello);
+            Assert.Equal(capacity, Assert.IsType<VeilNetPlan>(active).SendQueueCapacity);
+        }
+    }
+
     [Theory]
     [InlineData("eth 0")]
     [InlineData("a/b")]

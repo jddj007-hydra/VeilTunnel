@@ -10,6 +10,8 @@ internal sealed partial class TunnelClient
 
     private async Task RunNetworkAsync(CancellationToken ct)
     {
+        using var slot = new DeviceSlot();
+        var hold = TimeSpan.FromSeconds(_opt.VeilNet!.InterfaceHoldSeconds);
         var recovery = new NetworkRecovery(_opt.ReconnectDelay);
         while (!ct.IsCancellationRequested)
         {
@@ -33,7 +35,7 @@ internal sealed partial class TunnelClient
                 if (!result.Ok) throw new IOException(result.Error);
                 using var crypto = result.Crypto!;
                 var active = result.Network ?? throw new IOException("Missing accepted VeilNet plan");
-                using var device = await active.OpenAsync(setup.Token);
+                using var device = await slot.AcquireAsync(active.Contract, hold, active.OpenAsync, setup.Token);
                 started = Stopwatch.GetTimestamp();
                 _log.Info($"VeilNet {_opt.VeilNet!.Interface} active via {PacketPump.Mode(path)} MTU={active.Mtu}");
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);

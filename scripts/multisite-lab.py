@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
 import os
+import secrets
+import statistics
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -84,7 +86,7 @@ def plan(edge, s):
 
 
 def server(port):
-    cfg = dict(Native={"Tcp": f"{ip['r']}:{port}"},
+    cfg = dict(AdminToken=(work / "admin.token").read_text(), Native={"Tcp": f"{ip['r']}:{port}"},
                Sites=[dict(Id=s, Token="site-" + s, AllowedTargets=[
                    "net://" + e for e in edges if e.endswith(s)]) for s in "bc"],
                Users=[dict(Name=e, Token="user-" + e, AllowedSites=[e[1]],
@@ -132,6 +134,11 @@ def failover(old, new):
     wait(lambda: all(f"agent online site={s} " in logfile.read_bytes()[offset:].decode(errors="replace")
                      for s in "bc"),
          "missing standby registrations")
+    sources = [value for port in (old, new) for value in
+               ("--source", f"http://127.0.0.1:{port + 100}/admin/sites", str(work / "admin.token"))]
+    discovery = [sys.executable, str(Path("deploy/multisite/discover.py").resolve()), *sources]
+    view = json.loads(run("r", *discovery).stdout)
+    assert view == {"unavailable": [], "sites": [{"id": s, "onlineVia": [1, 2]} for s in "bc"]}
     before = {s: (work / f"client-{s}.log").stat().st_size for s in "ab"}
     start_time = time.monotonic()
     stop(str(old))
@@ -150,9 +157,71 @@ def failover(old, new):
 
     wait(switched, "did not reauthorize all edges on surviving relay", limit=75)
     elapsed = time.monotonic() - start_time
+    partial = run("r", *discovery, check=False)
+    assert partial.returncode == 2
+    assert json.loads(partial.stdout) == {"unavailable": [1], "sites": [
+        {"id": s, "onlineVia": [2]} for s in "bc"]}
+    print("Verified authenticated discovery and partial Relay outage")
     for s, t in itertools.permutations(sites, 2):
         ping(s, t)
     print(f"Verified relay {old} -> {new} in {elapsed:.2f}s with two strict direct edges and one relay-only", flush=True)
+
+
+def compare():
+    # Same namespaces, veth bridge and inner MTU. WG is an isolated reference
+    # interface for this experiment only and never carries VeilNet traffic.
+    keys = {}
+    for s in "ab":
+        private = sp.check_output(["wg", "genkey"])
+        (work / s).write_bytes(private)
+        keys[s] = sp.check_output(["wg", "pubkey"], input=private).decode().strip()
+    addresses = {"vab": {s: plan("ab", s)["Address"] for s in "ab"},
+                 "wgbench": {"a": "10.90.0.1", "b": "10.90.0.2"}}
+    wg = addresses["wgbench"]
+    payload = work / "bench"
+    payload.mkdir()
+    data = os.urandom(8 * 1024 * 1024)
+    (payload / "sample").write_bytes(data)
+    for s, t in ("ab", "ba"):
+        run(s, "ip", "link", "add", "wgbench", "type", "wireguard")
+        run(s, "wg", "set", "wgbench", "private-key", str(work / s), "listen-port", "29901",
+            "peer", keys[t], "allowed-ips", wg[t] + "/32", "endpoint", ip[t] + ":29901")
+        (work / s).unlink()
+        run(s, "ip", "addr", "add", wg[s] + "/32", "dev", "wgbench")
+        run(s, "ip", "link", "set", "dev", "wgbench", "mtu", "1120", "up")
+        run(s, "ip", "route", "add", wg[t] + "/32", "dev", "wgbench", "src", wg[s])
+        start(s, "bench-" + s, [sys.executable, "-m", "http.server", "12081",
+                                "--bind", "0.0.0.0", "--directory", str(payload)])
+
+    for src, dst in ("ab", "ba"):
+        rates = {dev: [] for dev in addresses}
+        latency = {}
+        for dev, hosts in addresses.items():
+            link = json.loads(run(src, "ip", "-j", "link", "show", dev).stdout)[0]
+            path = json.loads(run(src, "ip", "-j", "route", "get", hosts[dst]).stdout)[0]
+            if path["dev"] != dev or link["mtu"] != 1120:
+                raise RuntimeError("benchmark route or MTU mismatch")
+            run(src, "ping", "-nqc", "1", "-W", "2", hosts[dst])
+            report = run(src, "ping", "-nqc", "20", "-i", "0.05", "-W", "1", hosts[dst]).stdout
+            latency[dev] = float(report.split(" = ")[-1].split("/")[1])
+        for trial in range(6):
+            for dev in (list(addresses) if trial % 2 else list(reversed(addresses))):
+                hosts = addresses[dev]
+                copy = work / "received"
+                result = run(dst, "curl", "--noproxy", "*", "-fsS", "--max-time", "7",
+                             "--interface", hosts[dst], "-o", str(copy), "-w", "%{speed_download}",
+                             f"http://{hosts[src]}:12081/sample")
+                if copy.read_bytes() != data:
+                    raise RuntimeError("corrupt benchmark response")
+                if trial:  # omit one warmup transfer per path and direction
+                    rates[dev].append(round(float(result.stdout) * 8 / 1e6, 2))
+        for dev, values in rates.items():
+            name = "VeilNet" if dev == "vab" else "WireGuard"
+            print(f"BENCH {name} {src}->{dst} mtu=1120 median_mbps={statistics.median(values)} "
+                  f"avg_rtt_ms={latency[dev]} samples_mbps={values}", flush=True)
+    for s in "ab":
+        stop("bench-" + s)
+        run(s, "ip", "link", "delete", "wgbench")
 
 
 def sample():
@@ -222,6 +291,7 @@ def soak(seconds):
 
 def exercise():
     setup()
+    (work / "admin.token").write_text(secrets.token_hex(32))
     server(18901)
     for s in "bc":
         serve(s)
@@ -234,6 +304,7 @@ def exercise():
     for s in "ab":
         assert "QUIC direct DATAGRAM" in (work / ("client-" + s + ".log")).read_text()
     print("Verified three-site QUIC DATAGRAM mesh and six directed LAN paths", flush=True)
+    compare()
     for extra in [True, False]:
         stop("agent-b")
         wait(lambda: not route("a", lan["b"]), "stale route after disconnect")

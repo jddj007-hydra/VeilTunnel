@@ -12,6 +12,7 @@ namespace Veil.Core;
 // One dedicated reader, one writer. Join both before disposing the handle.
 internal interface IPacketDevice : IDisposable
 {
+    void DiscardPending() => throw new NotSupportedException();
     int Read(byte[] buffer, CancellationToken stop);
     bool Write(byte[] packet, int length);
 }
@@ -94,6 +95,21 @@ internal sealed class LinuxTun : IPacketDevice
             int error = Marshal.GetLastPInvokeError();
             if (error is not (4 or 11)) throw new Win32Exception(error);
         }
+    }
+
+    public void DiscardPending()
+    {
+        // The fd was opened O_NONBLOCK. Never replay packets from a gap
+        // between authorizations. Bound work under continuous traffic.
+        var buffer = new byte[1151];
+        for (int i = 0; i < 4096; i++)
+        {
+            var n = read(_fd, buffer, (nuint)buffer.Length);
+            if (n > 0) continue;
+            if (n < 0 && Marshal.GetLastPInvokeError() == 11) return;
+            throw new IOException("Cannot drain TUN");
+        }
+        throw new IOException("TUN queue did not drain");
     }
 
     public bool Write(byte[] packet, int length)
