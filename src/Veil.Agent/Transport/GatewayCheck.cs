@@ -10,17 +10,34 @@ namespace Veil.Core;
 // Output is an allowlist. Never print raw exceptions, node JSON or credentials.
 internal static class GatewayCheck
 {
-    internal static int Run(string command, string path, Func<VeilNetOptions[]> read)
+    // Inspect the effective values after defaults, files and environment overrides.
+    // A disabled client node or a comment may still contain the sample settings.
+    internal static void CheckSettings(Uri relay, string[] additional, string? stun, params string[] secrets)
     {
-        string stage = "file";
+        if (RelayPolicy.Endpoints(relay, additional).Any(u =>
+                u.Host.Equals("relay.example.com", StringComparison.OrdinalIgnoreCase)) ||
+            stun == "192.0.2.10:3478" || (stun != null && StunBinding.Server(stun) == null) ||
+            secrets.Any(s => s.Trim() is "<private-e2e-secret>" or "<site-secret>" or "<user-secret>"))
+            throw new ArgumentException();
+    }
+
+    // Reserve the diagnostic verbs even with malformed arguments. Never let
+    // them fall through to a service start or a client node with the same name.
+    internal static int? TryRun(string[] args, Func<string, VeilNetOptions[]> read)
+    {
+        if (args is ["--config" or "-c", var file, "net-check" or "net-status", ..])
+            args = [args[2], "--config", file, .. args[3..]];
+        if (args is not ["net-check" or "net-status", ..]) return null;
+        var command = args[0];
+        string stage = "arguments";
         try
         {
-            var raw = File.ReadAllText(path);
-            if (new[] { "<private-e2e-secret>", "<site-secret>", "<user-secret>",
-                "relay.example.com", "192.0.2.10:3478" }.Any(raw.Contains))
+            if (args is not [_, "--config" or "-c", var path] || string.IsNullOrWhiteSpace(path))
                 throw new ArgumentException();
+            stage = "file";
+            if (!File.Exists(path)) throw new FileNotFoundException();
             stage = "configuration";
-            var plans = read();
+            var plans = read(path);
             if (plans.Length == 0) throw new ArgumentException();
             VeilNetPlan.ValidateGroup(plans);
             stage = "device";

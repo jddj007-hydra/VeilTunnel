@@ -5,21 +5,24 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Veil.Agent;
 
-if (args is ["net-check" or "net-status", "--config", var configFile])
-    return Veil.Core.GatewayCheck.Run(args[0], configFile, () =>
-    {
-        var config = new ConfigurationBuilder().AddJsonFile(Path.GetFullPath(configFile))
-            .AddEnvironmentVariables().Build();
-        var opts = config.GetSection(AgentOptions.SectionName).Get<AgentOptions>();
-        if (opts == null || !opts.Enabled || opts.Insecure ||
-            !AgentWorker.ValidateOptions(opts, out _, out _, out _))
-            throw new ArgumentException();
-        if (opts.NetworkPeers.Length != 0) return opts.NetworkPeers.Select(p => p.VeilNet!).ToArray();
-        if (opts.VeilNet == null || string.IsNullOrWhiteSpace(opts.E2eToken) ||
-            !opts.EffectiveAllowedTargets.Any(Veil.Core.TargetMatcher.ValidNetwork))
-            throw new ArgumentException();
-        return [opts.VeilNet];
-    });
+if (Veil.Core.GatewayCheck.TryRun(args, ReadNetworkPlans) is int diagnostic) return diagnostic;
+
+static Veil.Core.VeilNetOptions[] ReadNetworkPlans(string configFile)
+{
+    var config = new ConfigurationBuilder().AddJsonFile(Path.GetFullPath(configFile))
+        .AddEnvironmentVariables().Build();
+    var opts = config.GetSection(AgentOptions.SectionName).Get<AgentOptions>();
+    if (opts == null || !opts.Enabled || opts.Insecure ||
+        !AgentWorker.ValidateOptions(opts, out var relay, out var token, out _))
+        throw new ArgumentException();
+    Veil.Core.GatewayCheck.CheckSettings(relay!, opts.AdditionalRelays, opts.QuicStun,
+        [token, opts.E2eToken, .. opts.NetworkPeers.Select(p => p.E2eToken)]);
+    if (opts.NetworkPeers.Length != 0) return opts.NetworkPeers.Select(p => p.VeilNet!).ToArray();
+    if (opts.VeilNet == null || string.IsNullOrWhiteSpace(opts.E2eToken) ||
+        !opts.EffectiveAllowedTargets.Any(Veil.Core.TargetMatcher.ValidNetwork))
+        throw new ArgumentException();
+    return [opts.VeilNet];
+}
 
 if (args is ["wg-status", var device])
 {

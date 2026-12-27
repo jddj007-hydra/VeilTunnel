@@ -16,11 +16,13 @@
 | 返回值 | 含义与处理 |
 | --- | --- |
 | 0 | 本地检查通过。再检查日志中的 active via 并从两端测试授权地址 |
-| 2 | 文件、占位符、配置或地址计划有误。核对 stage 和配置 |
+| 2 | 参数、文件、占位符、配置或地址计划有误。按 stage 检查 arguments、file 或 configuration |
 | 3 | 设备、辅助程序或系统查询失败。核对 /dev/net/tun 与 ip，Windows 核对 wintun.dll，数据报模式核对 veil-dgram |
 | 4 | net-status 未找到全部匹配的接口及 IPv4。检查进程、配对与路由 |
 
-只读 JSON。ready 反映本地依赖，interfaces[].active 在 net-check 中是 null，在 net-status 中反映本地网卡和地址。无法据此判断进程权限、驱动能否正常加载、当前授权或端到端可达性。保留网卡期间 active 也可能为真。
+两个命令只向标准输出写一行 JSON，支持将 `--config PATH` 放在命令前或后。参数错误时直接退出，不启动服务。Client 仅读取启用的组网节点，配置中可以同时有普通端口转发节点。至少需要一条组网配置。预检会检查环境变量或令牌文件解析后的示例占位符。
+
+ready 反映本地依赖，interfaces[].active 在 net-check 中是 null，在 net-status 中反映本地网卡和地址。无法据此判断进程权限、驱动能否正常加载、当前授权或端到端可达性。保留网卡期间 active 也可能为真。
 
 - Windows x64 可按 Mesh Linux 工作流的 windows 作业构建 .NET 8 自包含程序和 Go 辅助程序。将校验过的同架构 Wintun DLL 放在程序目录，以管理员身份测试。CI 验证真实网卡创建、UDP 注入与回收，以及两种角色发布后的配置检查。
 - Linux x64 和 ARM64 使用[多站点指南](multisite.md)中的 systemd 单元。并行启动时保留 Client 的 reconnect，允许 Agent 稍后上线。CI 在独立网络命名空间用临时安装路径验证启动、地址、ping、停止与接口回收。

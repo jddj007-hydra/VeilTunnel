@@ -1,28 +1,31 @@
 using Veil.Client;
+using Veil.Client.Core;
 
 return await App.RunAsync(args).ConfigureAwait(false);
 
 internal static class App
 {
+    private static VeilNetOptions[] ReadNetworkPlans(string file) =>
+        ConfigStore.Load(file).SelectForUp([])
+            .Where(n => n.VeilNet != null || TargetMatcher.IsNetwork(n.Remote))
+            .Select(node =>
+            {
+                var opt = ConfigStore.ToOptions(node, new CliState());
+                _ = new TunnelClient(opt, new Log(LogLevel.Error));
+                GatewayCheck.CheckSettings(opt.Server, opt.AdditionalRelays, opt.QuicStun, opt.Token, opt.E2eToken);
+                return opt.VeilNet ?? throw new ArgumentException();
+            }).ToArray();
+
     public static async Task<int> RunAsync(string[] args)
     {
-        ServiceManager.ApplyIoRedirect();
-        ServiceManager.RegisterShutdownSignals();
-
-        if (args is ["net-check" or "net-status", "--config", var file])
-            return Veil.Client.Core.GatewayCheck.Run(args[0], file, () =>
-                ConfigStore.Load(file).SelectForUp([]).Select(node =>
-                {
-                    var opt = ConfigStore.ToOptions(node, new CliState());
-                    _ = new TunnelClient(opt, new Log(LogLevel.Error));
-                    return opt.VeilNet ?? throw new ArgumentException();
-                }).ToArray());
-
-        var asConfigCmd = InvokedAs("veil_c");
-
         // Allow both `veil client ...` and `veil ...`
         if (args.Length > 0 && args[0].Equals("client", StringComparison.OrdinalIgnoreCase))
             args = args[1..];
+
+        if (GatewayCheck.TryRun(args, ReadNetworkPlans) is int diagnostic) return diagnostic;
+        ServiceManager.ApplyIoRedirect();
+        ServiceManager.RegisterShutdownSignals();
+        var asConfigCmd = InvokedAs("veil_c");
 
         try
         {
