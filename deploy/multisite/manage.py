@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 from init import tls_url, write
 
 PRIVATE = [IPv4Network(p) for p in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
@@ -15,6 +16,54 @@ RESERVED = IPv4Network("10.88.0.0/16")
 def require(ok, why):
     if not ok:
         raise ValueError(why)
+
+
+def check_site(name):
+    require(isinstance(name, str) and re.fullmatch("[a-z][a-z0-9_-]{0,31}", name)
+            and name not in {"con", "prn", "aux", "nul"} and not re.fullmatch("(com|lpt)[0-9]", name),
+            "invalid site name")
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    require(len(fields) == len(pairs), "duplicate JSON field")
+    return fields
+
+
+def read_revision(path):
+    # Read only the controller backup. Role files may have been distributed
+    # already, so derive the expected manifest from the recorded endpoints.
+    meta = path.lstat()
+    require(stat.S_ISREG(meta.st_mode), "regular controller file required")
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        require(os.path.samestat(meta, opened) and (os.name != "posix" or opened.st_mode & 0o077 == 0),
+                "private controller file required")
+        state = json.load(stream, object_pairs_hook=unique_fields)
+    files, links, sites = state["files"], state["links"], state["sites"]
+    require(isinstance(files, list) and isinstance(links, dict) and isinstance(sites, dict),
+            "incomplete revision")
+    expected = {"relay-acl.json"}
+    agents, pairs = set(), set()
+    keys = list(sites.values())
+    for label, link in links.items():
+        require(re.fullmatch("[1-9][0-9]{0,2}", label) and int(label) <= 255, "invalid link ID")
+        ends = link["ends"]
+        require(isinstance(ends, list) and len(ends) == 2, "invalid endpoints")
+        client, agent = ends
+        check_site(client)
+        check_site(agent)
+        pair = frozenset(ends)
+        require(len(pair) == 2 and pair not in pairs, "invalid link")
+        pairs.add(pair)
+        agents.add(agent)
+        expected.update((client + "/client.json", agent + "/agent.json"))
+        keys.extend([link["user"], link["e2e"]])
+    require(agents == sites.keys() and len(files) == len(expected) and set(files) == expected,
+            "inconsistent revision")
+    require(all(re.fullmatch("[0-9a-f]{64}", key) for key in keys)
+            and len(set(keys)) == len(keys), "invalid credentials")
+    return state
 
 
 def render(spec, previous, rotate_links, rotate_sites):
@@ -27,9 +76,7 @@ def render(spec, previous, rotate_links, rotate_sites):
     require(stun not in RESERVED, "STUN overlaps tunnel range")
     networks = []
     for name, prefixes in sites.items():
-        require(re.fullmatch("[a-z][a-z0-9_-]{0,31}", name) and name not in
-                {"con", "prn", "aux", "nul"} and not re.fullmatch("(com|lpt)[0-9]", name),
-                "invalid site name")
+        check_site(name)
         require(isinstance(prefixes, list) and len(prefixes) <= 16, "invalid LAN list")
         for p in prefixes:
             n = IPv4Network(p)
@@ -98,20 +145,9 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        previous = {}
-        if args.previous:
-            path = args.previous / "controller.json"
-            require(not path.is_symlink() and (os.name != "posix" or path.stat().st_mode & 0o077 == 0),
-                    "private controller file required")
-            previous = json.loads(path.read_text())
-            require(isinstance(previous["files"], list) and isinstance(previous["links"], dict)
-                    and isinstance(previous["sites"], dict), "incomplete revision")
-            keys = list(previous["sites"].values())
-            for link in previous["links"].values():
-                keys.extend([link["user"], link["e2e"]])
-            require(all(re.fullmatch("[0-9a-f]{64}", key) for key in keys)
-                    and len(set(keys)) == len(keys), "invalid credentials")
-        outputs = render(json.loads(args.topology.read_text()), previous, args.rotate_link, args.rotate_site)
+        previous = read_revision(args.previous / "controller.json") if args.previous else {}
+        spec = json.loads(args.topology.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
+        outputs = render(spec, previous, args.rotate_link, args.rotate_site)
         args.output.mkdir(mode=0o700, exist_ok=False)
         # The controller file is the completion marker. Never use a partial revision.
         for name, data in outputs.items():
