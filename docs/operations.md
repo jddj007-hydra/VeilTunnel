@@ -16,11 +16,13 @@
 | 返回值 | 含义与处理 |
 | --- | --- |
 | 0 | 本地检查通过。再检查日志中的 active via 并从两端测试授权地址 |
-| 2 | 文件、占位符、配置或地址计划有误。核对 stage 和配置 |
-| 3 | 设备、辅助程序或系统查询失败。核对 /dev/net/tun 与 ip，Windows 核对 wintun.dll，数据报模式核对 veil-dgram |
+| 2 | 参数、文件、占位符、配置或地址计划有误。按 stage 检查 arguments、file 或 configuration |
+| 3 | 设备、辅助程序或系统查询失败。Linux 核对 /dev/net/tun 和 ip 的执行权限，Windows 核对 wintun.dll，数据报模式核对 veil-dgram 及其执行权限 |
 | 4 | net-status 未找到全部匹配的接口及 IPv4。检查进程、配对与路由 |
 
-只读 JSON。ready 反映本地依赖，interfaces[].active 在 net-check 中是 null，在 net-status 中反映本地网卡和地址。无法据此判断进程权限、驱动能否正常加载、当前授权或端到端可达性。保留网卡期间 active 也可能为真。
+两个命令只向标准输出写一行 JSON，支持将 `--config PATH` 放在命令前或后。参数错误时直接退出，不启动服务。Client 仅读取启用的组网节点，配置中可以同时有普通端口转发节点。至少需要一条组网配置。预检会检查环境变量或令牌文件解析后的示例占位符。
+
+ready 反映本地依赖，interfaces[].active 在 net-check 中是 null，在 net-status 中反映本地网卡和地址。无法据此判断进程权限、驱动能否正常加载、当前授权或端到端可达性。保留网卡期间 active 也可能为真。
 
 - Windows x64 可按 Mesh Linux 工作流的 windows 作业构建 .NET 8 自包含程序和 Go 辅助程序。将校验过的同架构 Wintun DLL 放在程序目录，以管理员身份测试。CI 验证真实网卡创建、UDP 注入与回收，以及两种角色发布后的配置检查。
 - Linux x64 和 ARM64 使用[多站点指南](multisite.md)中的 systemd 单元。并行启动时保留 Client 的 reconnect，允许 Agent 稍后上线。CI 在独立网络命名空间用临时安装路径验证启动、地址、ping、停止与接口回收。
@@ -36,7 +38,9 @@ python3 -B deploy/multisite/discover.py \
   --source https://admin-b.example.com/admin/sites /secure/b.token --watch 15
 ```
 
-支持 1–4 个来源，每轮输出一行 JSON。onlineVia 按命令行顺序从 1 编号，仅计入已启用且在线的站点。空数组表示当前可查询的目录均未报告在线。unavailable 列出不可用来源，无法据此推断它负责的站点均已下线。去掉 --watch 后查询一次，任一来源失败时返回 2。目录只展示 Relay 已知站点，不会据此下发凭据、建立信任或修改路由。
+支持 1–4 个来源，每轮输出一行 JSON。站点 ID 与 Relay 一样忽略大小写，显示时沿用第一个有效来源的写法。onlineVia 按命令行顺序从 1 编号，仅计入已启用且在线的站点。空数组表示当前可查询的目录均未报告在线。
+
+unavailable 列出不可用来源。单个目录含重复 ID，或 enabled、online 缺失或不是布尔值时，整份目录不参与本轮合并，其他来源仍有效。无法据此推断该来源负责的站点均已下线。去掉 --watch 后查询一次，任一来源失败时返回 2。目录只展示 Relay 已知站点，不会据此下发凭据、建立信任或修改路由。
 
 ## 生成、轮换和撤销
 
@@ -55,6 +59,8 @@ python3 -B deploy/multisite/manage.py /secure/plan.json /secure/v2 \
 3. 在维护窗口内停止受影响连接，更新所有 Relay 及两端文件并重启对应服务。按链路验证授权、两端地址和业务，再逐步开放 LAN 前缀。轮换站点令牌会影响该 Agent 的全部注册。工具仅生成文件，未接管远程发布和重启。
 4. 撤销时从计划删除链接，以最近一次生效的版本为 --previous 生成下一版。在所有 Relay 删除旧权限，终止相关会话，替换两端配置，停用 retired.json 列出的旧角色并移走过期文件。检查旧凭据不能再配对、路由消失、其他链路可用。单独生成新文件不能撤权。
 5. 回滚时先停止故障版本。若涉及撤权或凭据泄漏，基于最新有效凭据重建原拓扑中仍允许的部分，避免恢复已撤销密钥。重新核对所有 Relay 授权和两端配置，必要时恢复原 WireGuard 路由。
+
+使用 `--previous` 时，工具只需读取上一版的 controller.json。它会核对链路两端、站点凭据和角色文件清单，拒绝重复字段、重复配对及不一致的记录。若校验失败，请恢复最近一次生效的完整备份。省略 `--previous` 会轮换所有凭据。需要全部撤销时，可保留站点并将 `links` 设为空数组，后续以这次撤销的版本为起点。
 
 ## 切换与性能
 

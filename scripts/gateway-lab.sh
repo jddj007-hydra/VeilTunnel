@@ -31,6 +31,10 @@ wait_for() {
 for role in agent client; do
   name="veilnet-$role-$rid"
   (cd "$out"; sha256sum -c "$name.tar.gz.sha256"; tar -C "$tmp" -xzf "$name.tar.gz")
+  if [[ -n $(find "$tmp/$name" \( ! -uid 0 -o ! -gid 0 -o -perm /022 \) -print -quit) ]]; then
+    echo "Invalid owner or writable by group/others in $name" >&2
+    exit 1
+  fi
   (cd "$tmp/$name"; sha256sum -c SHA256SUMS >/dev/null)
 done
 for n in a b; do ip netns add "$ns-$n"; run "$n" ip link set lo up; done

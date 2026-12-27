@@ -1,9 +1,9 @@
 name: VeilNet gateways
 on:
   push:
-    branches: [feat/veilnet-gateways]
+    branches: [main]
   pull_request:
-    branches: [main, feat/veilnet, feat/veilnet-gateways, feat/veilnet-multisite]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read

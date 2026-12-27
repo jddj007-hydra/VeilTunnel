@@ -15,6 +15,8 @@ class Deployment(unittest.TestCase):
                        "--primary", "tls://one.example:8445", "--secondary", "tls://two.example:8445",
                        "--stun", "192.0.2.10"]
             bad = ["--lans", "192.168.1.0/24", "192.168.1.0/25", "192.168.3.0/24"]
+            self.assertEqual(sp.run(command[:-1] + ["10.88.1.1"], capture_output=True).returncode, 2)
+            self.assertFalse(root.exists())
             self.assertNotEqual(sp.run(command + bad, capture_output=True).returncode, 0)
             self.assertFalse(root.exists())
             sp.run(command + ["--lans", "192.168.1.0/24", "192.168.2.0/24", "192.168.3.0/24"], check=True)

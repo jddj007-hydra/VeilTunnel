@@ -43,6 +43,22 @@ def start(s, label, args):
                                    env=dict(os.environ, HOME=str(work), DOTNET_EnableDiagnostics="0"))
 
 
+def start_http(site, label, address, port, directory):
+    start(site, label, [sys.executable, "-m", "http.server", str(port),
+                        "--bind", address, "--directory", str(directory)])
+    # A running Python process may not have bound its socket yet. Check the
+    # actual file locally so no startup retry is counted as tunnel traffic.
+    host = "127.0.0.1" if address == "0.0.0.0" else address
+
+    def ready():
+        if children[label].poll() is not None:
+            raise RuntimeError(f"{label} exited during HTTP startup")
+        return run(site, "curl", "--noproxy", "*", "-fsI", "--max-time", "1",
+                   f"http://{host}:{port}/sample", check=False).returncode == 0
+
+    wait(ready, f"{label} HTTP payload not ready", limit=15)
+
+
 def stop(label):
     p = children.pop(label)
     p.terminate()
@@ -190,8 +206,7 @@ def compare():
         run(s, "ip", "addr", "add", wg[s] + "/32", "dev", "wgbench")
         run(s, "ip", "link", "set", "dev", "wgbench", "mtu", "1120", "up")
         run(s, "ip", "route", "add", wg[t] + "/32", "dev", "wgbench", "src", wg[s])
-        start(s, "bench-" + s, [sys.executable, "-m", "http.server", "12081",
-                                "--bind", "0.0.0.0", "--directory", str(payload)])
+        start_http(s, "bench-" + s, "0.0.0.0", 12081, payload)
 
     for src, dst in ("ab", "ba"):
         rates = {dev: [] for dev in addresses}
@@ -247,8 +262,7 @@ def soak(seconds):
     source = payload / "sample"
     source.write_bytes(os.urandom(1024 * 1024))
     for s in sites:
-        start(s, "http-" + s, [sys.executable, "-m", "http.server", "12080",
-                               "--bind", lan[s], "--directory", str(payload)])
+        start_http(s, "http-" + s, lan[s], 12080, payload)
 
     def transfer(pair):
         src, dst = pair
@@ -289,8 +303,97 @@ def soak(seconds):
           f"faults={faults} first={first} last={last}", flush=True)
 
 
+def check_revisions():
+    """Exercise the deployed config format and live ACL reload on a private TLS relay."""
+    deploy = Path("deploy/multisite").resolve()
+    spec = json.loads((deploy / "topology.example.json").read_text())
+    spec.update(relays=[f"tls://{ip['r']}:18445"], stun="198.51.100.10")
+    topology = work / "plan.json"
+    topology.write_text(json.dumps(spec))
+    first, second, third = (work / name for name in ("v1", "v2", "v3"))
+    generate = [sys.executable, "-B", deploy / "manage.py", topology]
+    sp.run([*generate, first], check=True)
+    sp.run([*generate, second, "--previous", first, "--rotate-site", "office",
+            "--rotate-link", "1"], check=True)
+    spec["links"] = [link for link in spec["links"] if link["id"] != 1]
+    topology.write_text(json.dumps(spec))
+    sp.run([*generate, third, "--previous", second], check=True)
+    assert json.loads((third / "retired.json").read_text()) == ["office/agent.json"]
+
+    cert, key = work / "local.crt", work / "local.key"
+    sp.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", f"/CN={ip['r']}", "-addext", f"subjectAltName=IP:{ip['r']}",
+            "-keyout", key, "-out", cert], check=True, stderr=sp.DEVNULL)
+    config = work / "managed.json"
+
+    def apply_acl(revision):
+        acl = json.loads((revision / "relay-acl.json").read_text())
+        acl["VeilRelay"]["Native"] = dict(Tls=f"{ip['r']}:18445",
+                                         Certificate=str(cert), PrivateKey=str(key))
+        replacement = work / "next.json"
+        replacement.write_text(json.dumps(acl))
+        replacement.replace(config)
+
+    def role(revision, site, kind):
+        name = {"a": "home", "b": "office", "c": "lab"}[site]
+        exe = agent + "/veil-agent.dll" if kind == "agent" else client + "/veil.dll"
+        args = ["env", f"SSL_CERT_FILE={cert}", dotnet, exe, "--config", str(revision / name / (kind + ".json"))]
+        if kind == "client":
+            args.append("up" if site == "a" else "edge-3")
+        start(site, "managed-" + kind + site, args)
+
+    def interfaces():
+        return {(s, dev["ifname"]): dev["ifindex"] for s in sites
+                for dev in json.loads(run(s, "ip", "-j", "link", "show").stdout)
+                if dev["ifname"].startswith("vn")}
+
+    def check_paths(numbers):
+        expected = {(s, f"vn{i}"): f"10.88.{i}.{2 - index}"
+                    for i in numbers for index, s in enumerate(edges[i - 1])}
+        # The TUN appears before address configuration and peer route setup.
+        wait(lambda: interfaces().keys() == expected.keys() and all(
+            f"dev {dev} " in route(s, peer) + " " for (s, dev), peer in expected.items()),
+            "wrong set of managed interfaces or routes")
+        for (site, _), peer in expected.items():
+            run(site, "ping", "-nqc", "1", "-W", "2", peer)
+
+    apply_acl(first)
+    start("r", "managed-relay", [dotnet, relay + "/veil-relay.dll", "--config", str(config),
+                                 "--urls", "http://127.0.0.1:19122"])
+    log = work / "managed-relay.log"
+    wait(lambda: "Now listening" in log.read_text(), "managed TLS relay startup")
+    for site in "bc":
+        role(first, site, "agent")
+    wait(lambda: all(f"agent online site={s} " in log.read_text() for s in ("office", "lab")),
+         "generated agent registrations")
+    for site in "ab":
+        role(first, site, "client")
+    check_paths([1, 2, 3])
+    original = interfaces()
+
+    apply_acl(second)
+    wait(lambda: "agent auth rejected site=office " in log.read_text() and
+         "client denied user=edge-1 " in log.read_text(), "old credentials were not rejected")
+    check_paths([2, 3])
+    assert all(original[k] == v for k, v in interfaces().items())
+    stop("managed-agentb")
+    stop("managed-clienta")
+    check_paths([3])
+    role(second, "b", "agent")
+    role(second, "a", "client")
+    check_paths([1, 2, 3])
+    apply_acl(third)
+    check_paths([2, 3])
+    assert interfaces()["b", "vn3"] == original["b", "vn3"]
+    for label in reversed([name for name in children if name.startswith("managed-")]):
+        stop(label)
+    check_paths([])
+    print("Verified TLS credential rotation, rejection, selective withdrawal and recovery", flush=True)
+
+
 def exercise():
     setup()
+    check_revisions()
     (work / "admin.token").write_text(secrets.token_hex(32))
     server(18901)
     for s in "bc":

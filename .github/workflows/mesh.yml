@@ -8,9 +8,9 @@ on:
         required: true
         default: 1800
   push:
-    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet, feat/veilnet-gateways]
+    branches: [main]
   pull_request:
-    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports, feat/veilnet, feat/veilnet-gateways, feat/veilnet-multisite]
+    branches: [main]
 permissions:
   contents: read
 jobs:
