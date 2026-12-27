@@ -14,7 +14,7 @@ internal sealed class QuicDatagramLink : IFrameLink
 {
     private static readonly string ProgramPath = Path.Combine(AppContext.BaseDirectory,
         OperatingSystem.IsWindows() ? "veil-dgram.exe" : "veil-dgram");
-    internal static bool Available => File.Exists(ProgramPath);
+    internal static bool Available => InterfaceCommand.Executable(ProgramPath);
     private readonly Process _child;
     private readonly Stream _input, _output;
     private readonly byte[] _read = new byte[2], _write = new byte[1152];

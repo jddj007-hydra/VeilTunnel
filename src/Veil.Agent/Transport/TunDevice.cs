@@ -19,6 +19,16 @@ internal interface IPacketDevice : IDisposable
 
 internal static class InterfaceCommand
 {
+    private const int ExecutePermission = 1; // X_OK
+    [DllImport("libc", EntryPoint = "access")]
+    private static extern int Access(string path, int mode);
+
+    internal static bool Executable(string path) =>
+        File.Exists(path) && (!OperatingSystem.IsLinux() || Access(path, ExecutePermission) == 0);
+
+    internal static string? IpTool =>
+        new[] { "/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip" }.FirstOrDefault(Executable);
+
     internal static async Task Execute(string program, CancellationToken stop, params string[] args)
     {
         var start = new ProcessStartInfo(program) { UseShellExecute = false, CreateNoWindow = true,

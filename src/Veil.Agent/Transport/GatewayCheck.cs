@@ -43,8 +43,7 @@ internal static class GatewayCheck
             stage = "device";
             bool driver = OperatingSystem.IsWindows()
                 ? File.Exists(Path.Combine(AppContext.BaseDirectory, "wintun.dll"))
-                : OperatingSystem.IsLinux() && File.Exists("/dev/net/tun") &&
-                    new[] { "/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip" }.Any(File.Exists);
+                : OperatingSystem.IsLinux() && File.Exists("/dev/net/tun") && InterfaceCommand.IpTool != null;
             bool helper = QuicDatagramLink.Available;
             var devices = command == "net-status" ? NetworkInterface.GetAllNetworkInterfaces() : [];
             var interfaces = plans.Select(p => new

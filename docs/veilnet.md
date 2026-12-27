@@ -18,7 +18,7 @@ Linux ARM64、x64 和 OpenWrt 的自包含包、服务和回滚步骤见[网关�
 
 - Linux x64 或 arm64 需要可用的 /dev/net/tun、iproute2 和设置网络接口的权限（通常为 CAP_NET_ADMIN）。已有的普通 Agent 服务可能没有该权限。优先使用隔离的网关进程，保留原来的服务和管理链路。
 - Windows 需要管理员权限，在 Client 和 Agent 的程序目录分别放入架构匹配的[官方 Wintun](https://www.wintun.net/) 的 wintun.dll。只需虚拟网卡驱动，未捆绑驱动或 WireGuard 客户端。确保普通用户不能写程序目录、辅助程序、DLL 或服务配置。
-- .NET 8 负责控制面、网卡和可靠流。启用两端的 Datagrams 并将 veil-dgram（Windows 带 .exe）放到各自程序目录，即可使用独立的 QUIC DATAGRAM。它与父进程通过私有管道交换数据。Relay 无需辅助程序。没有该文件时尝试 .NET QUIC 可靠流，需平台支持和 Linux libmsquic，直连不可用时默认回到中继。
+- .NET 8 负责控制面、网卡和可靠流。启用两端的 Datagrams 并将 veil-dgram（Windows 带 .exe）放到各自程序目录，即可使用独立的 QUIC DATAGRAM。它与父进程通过私有管道交换数据。Relay 无需辅助程序。缺少该文件或在 Linux 上无执行权限时，预检返回 3，运行时尝试 .NET QUIC 可靠流，需平台支持和 Linux libmsquic。直连不可用时默认回到中继。
 - 在装有 .NET 8 SDK 与 Go 1.26 的构建机上运行下面的命令。第一条生成现有的 x64 发布包并添加辅助程序。也可只用第二条命令为当前平台构建辅助程序，将产物复制到两端。不要把未核实的二进制放进高权限进程目录。
 
 ```sh

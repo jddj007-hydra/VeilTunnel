@@ -204,7 +204,7 @@ internal sealed class VeilNetPlan
             }
             else
             {
-                string ip = new[] { "/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip" }.First(File.Exists);
+                string ip = InterfaceCommand.IpTool ?? throw new IOException("VeilNet requires an executable ip tool");
                 await InterfaceCommand.Execute(ip, ct, "link", "set", "dev", _name, "mtu", Mtu.ToString(), "up");
                 await InterfaceCommand.Execute(ip, ct, "-4", "addr", "add", _address + "/32", "dev", _name);
                 foreach (var prefix in _routes)

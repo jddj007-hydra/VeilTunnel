@@ -6,6 +6,20 @@ namespace Veil.Tests;
 
 public class GatewayCheckTests
 {
+    [Fact]
+    public void LinuxDependencyMustBeExecutable()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            Assert.False(Veil.Client.Core.InterfaceCommand.Executable(file));
+            Assert.True(Veil.Client.Core.InterfaceCommand.Executable(Environment.ProcessPath!));
+        }
+        finally { File.Delete(file); }
+    }
+
     // Run the actual entry points. Calling the shared check directly would miss a
     // malformed command falling through to the client or the long-running agent.
     private static async Task<(int Code, JsonElement Report)> Run(string exe, params string[] args)

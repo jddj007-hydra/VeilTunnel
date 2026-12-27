@@ -17,7 +17,7 @@
 | --- | --- |
 | 0 | 本地检查通过。再检查日志中的 active via 并从两端测试授权地址 |
 | 2 | 参数、文件、占位符、配置或地址计划有误。按 stage 检查 arguments、file 或 configuration |
-| 3 | 设备、辅助程序或系统查询失败。核对 /dev/net/tun 与 ip，Windows 核对 wintun.dll，数据报模式核对 veil-dgram |
+| 3 | 设备、辅助程序或系统查询失败。Linux 核对 /dev/net/tun 和 ip 的执行权限，Windows 核对 wintun.dll，数据报模式核对 veil-dgram 及其执行权限 |
 | 4 | net-status 未找到全部匹配的接口及 IPv4。检查进程、配对与路由 |
 
 两个命令只向标准输出写一行 JSON，支持将 `--config PATH` 放在命令前或后。参数错误时直接退出，不启动服务。Client 仅读取启用的组网节点，配置中可以同时有普通端口转发节点。至少需要一条组网配置。预检会检查环境变量或令牌文件解析后的示例占位符。
