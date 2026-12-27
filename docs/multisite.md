@@ -70,7 +70,7 @@ ip -4 route show
 
 ## 长稳验收
 
-Mesh Linux 的 multisite 作业默认持续负载 300 秒，手工触发时可选择 1 至 14400 秒。也可在一次性 Ubuntu 24.04 测试机上用 .NET 8 SDK、Go 1.26、Python 3、iproute2、ping、curl 和可用 TUN 运行。对照测试还需要 wireguard-tools 和内核 WireGuard 支持。脚本以 root 创建临时网络命名空间，限在已审查代码的隔离机器使用。
+Mesh Linux 的 multisite 作业默认持续负载 300 秒，手工触发时可选择 1 至 14400 秒。也可在一次性 Ubuntu 24.04 测试机上用 .NET 8 SDK、Go 1.26、Python 3、OpenSSL、iproute2、ping、curl 和可用 TUN 运行。对照测试还需要 wireguard-tools 和内核 WireGuard 支持。脚本以 root 创建临时网络命名空间，限在已审查代码的隔离机器使用。
 
 ```sh
 out=$(mktemp -d)
@@ -82,6 +82,8 @@ cp "$out/agent/veil-dgram" "$out/client/"
 sudo python3 scripts/multisite-lab.py "$(command -v dotnet)" "$out/relay" "$out/agent" "$out/client" 3600
 ```
 
-初始三条直连边验证后，保留两条 direct-only 和一条 relay-only。各站点先在本机确认 HTTP 测试文件可访问，再开始计时。每轮并发传送六个 1 MiB 文件并逐字节校验，轮次间隔一秒。每约 120 秒启动备用中继并停掉当前中继，切换期间暂停发起新一轮，验证恢复后继续传输。
+测试先用临时 TLS 证书和 `manage.py` 生成的三版配置验证轮换与撤销。首版检查三条链路六向互访。第二版轮换一条链路和一个站点的凭据，检查 Relay 拒绝旧凭据、其他接口保持不变，再用新配置恢复连接。第三版撤销该链路，核对退役角色和剩余路径。临时证书仅供测试进程使用。
+
+随后验证三条直连链路、动态路由及双 Relay 切换，持续负载阶段保留两条 direct-only 和一条 relay-only。各站点先在本机确认 HTTP 测试文件可访问，再开始计时。每轮并发传送六个 1 MiB 文件并逐字节校验，轮次间隔一秒。每约 120 秒启动备用中继并停掉当前中继，切换期间暂停发起新一轮，验证恢复后继续传输。
 
 每十轮采集三个端点命名空间的进程数、RSS 合计和文件描述符数，包含辅助进程和测试 HTTP 服务。末次相对首次增长超过 2 个进程、96 个描述符或 384 MiB 会失败。阈值用于发现明显异常，不能证明无泄漏。CI 在单机使用虚拟网桥和固定地址，双 NAT 验证由单独的 mesh-lab.sh 提供。实机启动、真实跨网延迟与多日稳定性另行验收。
