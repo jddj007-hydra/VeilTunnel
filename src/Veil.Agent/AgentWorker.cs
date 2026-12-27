@@ -163,6 +163,7 @@ public sealed class AgentWorker : BackgroundService
             var reg = new RelayProtocol.AgentRegisterRequest
             {
                 Site = opts.SiteId.Trim(),
+                Mesh = opts.Mesh != null,
                 Proof = proof,
                 Targets = opts.EffectiveAllowedTargets.Where(t => !string.IsNullOrWhiteSpace(t)).ToList(),
                 Hostname = hostname,
@@ -215,7 +216,10 @@ public sealed class AgentWorker : BackgroundService
                 },
                 connCts);
 
+            var mesh = opts.Mesh is null ? null : new MeshSession(opts.Mesh, _logger);
+            var meshTask = mesh?.RunAsync(ct) ?? Task.Delay(Timeout.Infinite, ct);
             var recvTask = RunControlReceiveLoopAsync(
+                mesh,
                 channel,
                 opts,
                 relayUri,
@@ -226,9 +230,9 @@ public sealed class AgentWorker : BackgroundService
                 },
                 connCts);
 
-            await Task.WhenAny(heartbeatTask, recvTask).ConfigureAwait(false);
+            await Task.WhenAny(heartbeatTask, recvTask, meshTask).ConfigureAwait(false);
             connCts.Cancel();
-            await Task.WhenAll(IgnoreAsync(heartbeatTask), IgnoreAsync(recvTask)).ConfigureAwait(false);
+            await Task.WhenAll(IgnoreAsync(heartbeatTask), IgnoreAsync(recvTask), IgnoreAsync(meshTask)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -288,6 +292,7 @@ public sealed class AgentWorker : BackgroundService
     }
 
     private async Task RunControlReceiveLoopAsync(
+        MeshSession? mesh,
         SealedWsChannel channel,
         AgentOptions opts,
         Uri relayUri,
@@ -318,6 +323,12 @@ public sealed class AgentWorker : BackgroundService
             if (msgType == RelayProtocol.MsgPing)
             {
                 await channel.SendSealedAsync(RelayProtocol.EncodePong(), ct).ConfigureAwait(false);
+                continue;
+            }
+
+            if (msgType == RelayProtocol.MsgMeshCandidates)
+            {
+                mesh?.Receive(plainBuf.AsSpan(0, n));
                 continue;
             }
 
@@ -486,6 +497,13 @@ public sealed class AgentWorker : BackgroundService
         if (string.IsNullOrWhiteSpace(opts.SiteId))
         {
             error = "VeilAgent:SiteId is required";
+            return false;
+        }
+
+        if (opts.Mesh is not null && (!OperatingSystem.IsLinux() || !opts.Mesh.Valid() ||
+            relayUri.Scheme != "wss" || opts.Insecure))
+        {
+            error = "Mesh requires Linux, verified WSS and valid local peer settings";
             return false;
         }
 

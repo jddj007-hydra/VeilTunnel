@@ -303,6 +303,7 @@ public sealed class VeilRelayRegistry : IDisposable
 
 internal sealed class AgentControlHandle
 {
+    public volatile bool MeshReady;
     public required string ConnectionId { get; init; }
     public required string SiteId { get; init; }
     public required string TokenFingerprint { get; init; }

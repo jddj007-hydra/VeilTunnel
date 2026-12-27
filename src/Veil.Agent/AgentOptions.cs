@@ -7,6 +7,8 @@ namespace Veil.Agent;
 /// </summary>
 public sealed class AgentOptions
 {
+    public MeshOptions? Mesh { get; set; }
+
     public const string SectionName = "VeilAgent";
 
     /// <summary>Set false to pause outbound connection without uninstalling the service.</summary>

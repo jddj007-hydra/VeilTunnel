@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <Compile Include="..\Veil.Server\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <Compile Include="../Veil.Server/Mesh/*.cs" Link="Mesh/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

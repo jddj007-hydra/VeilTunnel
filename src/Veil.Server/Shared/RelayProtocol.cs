@@ -27,6 +27,10 @@ namespace Veil.Core;
 /// </summary>
 internal static class RelayProtocol
 {
+    // Opt-in server to agent frame, sent only after registration succeeds.
+    public const byte MsgMeshCandidates = 0x30;
+    public sealed record Candidate(string Key, string Endpoint, long Expires);
+
     public const byte MsgOpen = 0x01;
     public const byte MsgStatus = 0x02;
 
@@ -61,6 +65,7 @@ internal static class RelayProtocol
 
     public sealed class AgentRegisterRequest
     {
+        public bool Mesh { get; set; }
         public string Site { get; set; } = string.Empty;
         public string Proof { get; set; } = string.Empty;
         public List<string> Targets { get; set; } = [];
