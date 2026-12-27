@@ -22,6 +22,7 @@ internal sealed class ClientOptions
     public string E2eToken { get; init; } = string.Empty;
 
     public string? QuicAddress { get; init; }
+    public string? QuicStun { get; init; }
 
     public bool IsRelayMode => !string.IsNullOrWhiteSpace(Site);
 

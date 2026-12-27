@@ -30,13 +30,25 @@ public sealed partial class ReverseRelayTests
     [InlineData("127.0.0.1", "127.0.0.2", false)]
     [InlineData(null, "127.0.0.1", false)]
     [InlineData("127.0.0.1", null, false)]
-    public async Task RealWssPairChoosesDataPathAndHonorsRevocation(string? bind, string? remote, bool direct)
+    [InlineData(null, null, true, true, true)]
+    [InlineData(null, null, false, true, false)]
+    [InlineData(null, null, false, false, true)]
+    public async Task RealWssPairChoosesDataPathAndHonorsRevocation(string? bind, string? remote, bool direct,
+        bool agentStun = false, bool clientStun = false)
     {
         if (Environment.GetEnvironmentVariable("VEIL_REQUIRE_QUIC") == "1")
             Assert.True(Veil.Client.Core.QuicPath.Supported, "CI requires native QUIC");
         direct &= Veil.Client.Core.QuicPath.Supported;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = cts.Token;
+        using var stun = StunTests.Local();
+        var server = stun.Client.LocalEndPoint!.ToString();
+        async Task ReflectAsync()
+        {
+            try { while (!ct.IsCancellationRequested) await StunTests.ReflectAsync(stun, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        }
+        var reflect = ReflectAsync();
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
@@ -57,14 +69,14 @@ public sealed partial class ReverseRelayTests
         var uri = new UriBuilder(DirectModeTests.GetWsUri(app, "/api/v1/stream")) { Scheme = "wss" }.Uri;
         using var agent = new AgentWorker(new MutableOptionsMonitor<AgentOptions>(new()
         {
-            QuicListenAddress = bind, E2eToken = "paired-test", SiteId = "lab", Token = "agent-test", RelayUrl = uri.ToString(), AllowedTargets = [target], Insecure = true
+            QuicStun = agentStun ? server : null, QuicListenAddress = bind, E2eToken = "paired-test", SiteId = "lab", Token = "agent-test", RelayUrl = uri.ToString(), AllowedTargets = [target], Insecure = true
         }), app.Services.GetRequiredService<ILogger<AgentWorker>>());
         await agent.StartAsync(ct);
         var registry = app.Services.GetRequiredService<VeilRelayRegistry>();
         await WaitUntilAsync(() => registry.OnlineAgentCount == 1, ct);
         var client = new TunnelClient(new ClientOptions
         {
-            QuicAddress = remote, E2eToken = "paired-test", Server = uri, Site = "lab", User = "test", Token = "client-test", Local = "127.0.0.1:0",
+            QuicStun = clientStun ? server : null, QuicAddress = remote, E2eToken = "paired-test", Server = uri, Site = "lab", User = "test", Token = "client-test", Local = "127.0.0.1:0",
             Remote = target, Insecure = true, Reconnect = false
         }, new Log(Veil.Client.LogLevel.Info));
         var endpoint = client.Listen();
@@ -95,6 +107,7 @@ public sealed partial class ReverseRelayTests
         finally
         {
             cts.Cancel();
+            await reflect;
             try { await run; } catch (OperationCanceledException) { }
             await agent.StopAsync(CancellationToken.None);
         }
