@@ -11,7 +11,7 @@
 | 常规 Linux（glibc） | linux-arm64 | linux-x64 |
 | OpenWrt（musl） | linux-musl-arm64 | linux-musl-x64 |
 
-没有 32 位 ARM 或 MIPS 包。也可在装有 .NET 8 SDK、Go 1.26、Bash、binutils、GNU coreutils 和 tar 的 Linux 构建机上从仓库根目录构建。输出在 `artifacts/gateways`。脚本会核对 ELF 架构和 musl 解释器。
+没有 32 位 ARM 或 MIPS 包。也可在装有 .NET 8 SDK、Go 1.26、Bash、binutils、GNU coreutils 和 GNU tar 的 Linux 构建机上从仓库根目录构建。输出在 `artifacts/gateways`。脚本会核对 ELF 架构和 musl 解释器。包内文件和目录统一标记为 UID/GID 0:0，去掉组和其他用户的写权限。普通用户解压后文件归该用户所有，安装时仍需核对管理员归属和权限。
 
 ```sh
 bash scripts/publish-gateway.sh linux-musl-arm64

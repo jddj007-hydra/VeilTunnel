@@ -43,7 +43,8 @@ for component in Agent Client; do
   cp "$root/docs/operations.md" "$root/docs/multisite.md" "$root/docs/relay-transports.md" "$root/docs/veilnet.md" "$root/docs/gateways.md" "$path/"
   cp "$root/samples/veilnet.$role.example.json" "$path/$role.example.json"
   (cd "$path"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >SHA256SUMS)
-  tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
+  # Root extraction must not grant a build runner's UID control of a gateway.
+  tar --numeric-owner --owner=0 --group=0 --mode=go-w -C "$stage" -czf "$out/$name.tar.gz" "$name"
   (cd "$out"; sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")
   du -sh "$path" "$out/$name.tar.gz"
 done
