@@ -189,6 +189,16 @@ internal sealed class VeilCrypto : IDisposable
     /// </summary>
     public byte[] Seal(ReadOnlySpan<byte> plaintext)
     {
+        var output = new byte[NonceLen + plaintext.Length + TagLen];
+        SealInto(plaintext, output);
+        return output;
+    }
+
+    // For a single writer which owns the buffer until the async send finishes.
+    internal int SealInto(ReadOnlySpan<byte> plaintext, Span<byte> output)
+    {
+        if (output.Length - NonceLen - TagLen < plaintext.Length)
+            throw new ArgumentException("Short seal buffer", nameof(output));
         ObjectDisposedException.ThrowIf(_disposed, this);
         var counter = Interlocked.Increment(ref _sendCounter);
 
@@ -196,12 +206,11 @@ internal sealed class VeilCrypto : IDisposable
         _sendNoncePrefix.CopyTo(nonce);
         BinaryPrimitives.WriteInt64BigEndian(nonce[4..], counter);
 
-        var output = new byte[NonceLen + plaintext.Length + TagLen];
         nonce.CopyTo(output);
-        var cipher = output.AsSpan(NonceLen, plaintext.Length);
-        var tag = output.AsSpan(NonceLen + plaintext.Length, TagLen);
+        var cipher = output.Slice(NonceLen, plaintext.Length);
+        var tag = output.Slice(NonceLen + plaintext.Length, TagLen);
         _send.Encrypt(nonce, plaintext, cipher, tag);
-        return output;
+        return NonceLen + plaintext.Length + TagLen;
     }
 
     public int Open(ReadOnlySpan<byte> sealedFrame, Span<byte> dst)

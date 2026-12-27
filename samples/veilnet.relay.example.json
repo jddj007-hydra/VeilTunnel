@@ -1,0 +1,25 @@
+{
+  "VeilRelay": {
+    "Users": [
+      {
+        "Name": "home",
+        "Token": "<user-secret>",
+        "AllowedSites": [
+          "office"
+        ],
+        "AllowedTargets": [
+          "net://office"
+        ]
+      }
+    ],
+    "Sites": [
+      {
+        "Id": "office",
+        "Token": "<site-secret>",
+        "AllowedTargets": [
+          "net://office"
+        ]
+      }
+    ]
+  }
+}

@@ -210,7 +210,8 @@ internal sealed class AgentDataSession
                     await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, "veilnet/1", sessionCts.Token);
                     sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
                     _logger.LogInformation("[{Sid}] VeilNet active via {Transport}", sid, PacketPump.Mode(path));
-                    await PacketPump.RunAsync(device, plan, ws, path, e2eCrypto, sessionCts.Token);
+                    await PacketPump.RunAsync(device, plan, ws, path, e2eCrypto, sessionCts.Token,
+                        summary => _logger.LogInformation("[{Sid}] {Stats}", sid, summary));
                     return;
                 }
 

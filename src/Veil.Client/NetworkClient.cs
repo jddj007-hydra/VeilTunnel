@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Veil.Client.Core;
 
 namespace Veil.Client;
@@ -8,8 +9,11 @@ internal sealed partial class TunnelClient
 
     private async Task RunNetworkAsync(CancellationToken ct)
     {
+        var recovery = new NetworkRecovery(_opt.ReconnectDelay);
         while (!ct.IsCancellationRequested)
         {
+            long started = 0;
+            bool upgrade = false;
             try
             {
                 await using var owner = new OutboundLink(_opt.Insecure);
@@ -21,32 +25,29 @@ internal sealed partial class TunnelClient
                 if (!result.Ok) throw new IOException(result.Error);
                 using var crypto = result.Crypto!;
                 using var device = await _network!.OpenAsync(setup.Token);
+                started = Stopwatch.GetTimestamp();
                 _log.Info($"VeilNet {_opt.VeilNet!.Interface} active via {PacketPump.Mode(path)} MTU={_network.Mtu}");
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var run = PacketPump.RunAsync(device, _network, link, path, crypto, session.Token);
+                var run = PacketPump.RunAsync(device, _network, link, path, crypto, session.Token, _log.Info);
                 var recover = _routes.Background && path.Data == null && _opt.Reconnect &&
                     _opt.Mode != RouteMode.PreferRelay;
+                var monitor = recover ? WatchUpgradeAsync(recovery, session.Token) : Task.FromResult(false);
                 try
                 {
-                    if (recover)
+                    if (recover && await Task.WhenAny(run, monitor) == monitor)
                     {
-                        var delay = TimeSpan.FromSeconds(Math.Clamp(_opt.ProbeIntervalSeconds, 10, 3600));
-                        while (await Task.WhenAny(run, Task.Delay(delay, session.Token)) != run &&
-                               !session.IsCancellationRequested)
-                        {
-                            if (await CheckUpgradeAsync(session.Token))
-                            {
-                                _log.Info("VeilNet direct probe succeeded, reopening the network session");
-                                break;
-                            }
-                        }
+                        upgrade = await monitor;
+                        if (upgrade) _log.Info("VeilNet direct path confirmed twice, reopening session");
                     }
                     else await run;
                 }
                 finally
                 {
+                    // A relay disconnect must interrupt any outstanding probe immediately.
                     session.Cancel();
-                    await run;
+                    try { await monitor; }
+                    catch (OperationCanceledException) when (session.IsCancellationRequested) { }
+                    finally { await run; }
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -55,8 +56,24 @@ internal sealed partial class TunnelClient
                 _log.Warn($"VeilNet disconnected: {Root(ex).Message}");
             }
             if (!_opt.Reconnect || ct.IsCancellationRequested) break;
-            await DelayReconnect(ct);
+            var uptime = started == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(started);
+            var delay = recovery.NextDelay(uptime, upgrade, Random.Shared.NextDouble());
+            _log.Info($"VeilNet reconnect in {delay.TotalSeconds:0.##}s");
+            await Task.Delay(delay, ct);
         }
+    }
+
+    private async Task<bool> WatchUpgradeAsync(NetworkRecovery recovery, CancellationToken ct)
+    {
+        var delay = TimeSpan.FromSeconds(Math.Clamp(_opt.ProbeIntervalSeconds, 10, 3600));
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(delay, ct);
+            var candidate = _routes.Current;
+            var success = await CheckUpgradeAsync(ct);
+            if (recovery.Observe(candidate, success)) return true;
+        }
+        return false;
     }
 
     private async Task<bool> CheckUpgradeAsync(CancellationToken ct)

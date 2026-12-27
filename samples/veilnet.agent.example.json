@@ -1,0 +1,25 @@
+{
+  "VeilAgent": {
+    "RelayUrl": "tls://relay.example.com:8445",
+    "SiteId": "office",
+    "Token": "<site-secret>",
+    "E2eToken": "<private-e2e-secret>",
+    "QuicStun": "192.0.2.10:3478",
+    "AllowedTargets": [
+      "net://office"
+    ],
+    "VeilNet": {
+      "Interface": "veil0",
+      "Address": "10.88.0.2",
+      "Peer": "10.88.0.1",
+      "LocalSubnets": [
+        "192.168.20.0/24"
+      ],
+      "RemoteSubnets": [
+        "192.168.10.0/24"
+      ],
+      "Mtu": 1120,
+      "Datagrams": true
+    }
+  }
+}
