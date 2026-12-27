@@ -1,9 +1,9 @@
 name: Mesh Linux
 on:
   push:
-    branches: [feat/mesh-wireguard-direct]
+    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport]
   pull_request:
-    branches: [main]
+    branches: [main, feat/mesh-wireguard-direct]
 permissions:
   contents: read
 jobs:
@@ -17,10 +17,19 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - run: dotnet test Veil.sln -c Release
+      - name: Test real QUIC data paths and WSS fallback
+        env:
+          VEIL_REQUIRE_QUIC: "1"
+        run: |
+          curl -fsSL --retry 3 https://packages.microsoft.com/debian/12/prod/pool/main/libm/libmsquic/libmsquic_2.5.9_amd64.deb -o "$RUNNER_TEMP/quic.deb"
+          echo "89097dcf77bc8ac421f5bca1afe8826a268137f5639e93ddb039682059498ab5  $RUNNER_TEMP/quic.deb" | sha256sum -c
+          dpkg-deb -x "$RUNNER_TEMP/quic.deb" "$RUNNER_TEMP/native"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/native/usr/lib/x86_64-linux-gnu"
+          dotnet test Veil.sln -c Release
       - run: |
           dotnet publish src/Veil.Relay -c Release -o /tmp/veil-relay
+          dotnet publish src/Veil.Client -c Release -o /tmp/veil-client
           dotnet publish src/Veil.Agent -c Release -o /tmp/veil-agent
           sudo apt-get update -qq
           sudo apt-get install -y wireguard-tools iproute2 iptables iputils-ping
-          sudo bash scripts/mesh-lab.sh "$(command -v dotnet)" /tmp/veil-relay /tmp/veil-agent
+          sudo bash scripts/mesh-lab.sh "$(command -v dotnet)" /tmp/veil-relay /tmp/veil-agent /tmp/veil-client "$RUNNER_TEMP/native/usr/lib/x86_64-linux-gnu"

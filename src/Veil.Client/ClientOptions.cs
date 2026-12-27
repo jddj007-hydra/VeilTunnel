@@ -21,6 +21,8 @@ internal sealed class ClientOptions
     /// <summary>Optional extra Zero-Trust E2E secret shared directly with Veil.Agent (Mode D).</summary>
     public string E2eToken { get; init; } = string.Empty;
 
+    public string? QuicAddress { get; init; }
+
     public bool IsRelayMode => !string.IsNullOrWhiteSpace(Site);
 
     public required string Local { get; init; }          // host:port or :port / port

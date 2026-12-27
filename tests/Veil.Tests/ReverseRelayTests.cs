@@ -524,6 +524,7 @@ public sealed partial class ReverseRelayTests
       "site": "zhihui-01",
       "local": 2222,
       "remote": "127.0.0.1:22",
+      "quicAddress": "10.221.0.2",
       "e2eToken": "zt-key"
     }
   }
@@ -541,6 +542,8 @@ public sealed partial class ReverseRelayTests
             var ssh = ConfigStore.ToOptions(cfg.Resolve("zhihui-ssh"), new CliState());
             Assert.Equal("127.0.0.1:22", ssh.Remote);
             Assert.Equal("zt-key", ssh.E2eToken);
+            Assert.Equal("10.221.0.2", ssh.QuicAddress);
+            Assert.Null(rdp.QuicAddress);
         }
         finally
         {

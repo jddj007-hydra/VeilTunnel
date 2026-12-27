@@ -161,6 +161,7 @@ internal sealed class TunnelClient
                 appCt.ThrowIfCancellationRequested();
 
                 using var ws = CreateWebSocket();
+                await using var path = new QuicPath();
                 VeilCrypto? crypto = null;
 
                 try
@@ -184,24 +185,28 @@ internal sealed class TunnelClient
 
                 try
                 {
-                    var est = await EstablishTunnelAsync(ws, appCt).ConfigureAwait(false);
+                    using var setup = CancellationTokenSource.CreateLinkedTokenSource(appCt);
+                    if (_opt.IsRelayMode && _opt.QuicAddress != null)
+                        setup.CancelAfter(TimeSpan.FromSeconds(Math.Max(_opt.ConnectTimeout.TotalSeconds * 2, 20)));
+                    var est = await EstablishTunnelAsync(ws, setup.Token, path).ConfigureAwait(false);
                     if (!est.Ok)
                     {
                         _log.Error(est.Error!);
-                        if (est.Permanent || !_opt.Reconnect || appCt.IsCancellationRequested || !IsTcpAlive(local))
+                        if (path.Negotiated || est.Permanent || !_opt.Reconnect || appCt.IsCancellationRequested || !IsTcpAlive(local))
                             return;
                         await DelayReconnect(appCt).ConfigureAwait(false);
                         continue;
                     }
 
                     crypto = est.Crypto!;
-                    var kind = _opt.IsRelayMode ? $"relay→{_opt.Site} (e2e)" : "e2e";
+                    var kind = path.Data != null ? "QUIC direct (e2e)" : _opt.IsRelayMode ? $"relay→{_opt.Site} (e2e)" : "e2e";
                     _log.Info($"tunnel established for {remoteEp} ({kind})");
                 }
                 catch (Exception ex)
                 {
                     crypto?.Dispose();
                     _log.Warn($"handshake failed: {Root(ex).Message}");
+                    if (path.Negotiated) return; // never replay an ambiguous Open
                     if (!_opt.Reconnect || appCt.IsCancellationRequested || !IsTcpAlive(local))
                         return;
                     await DelayReconnect(appCt).ConfigureAwait(false);
@@ -210,7 +215,14 @@ internal sealed class TunnelClient
 
                 try
                 {
-                    await RelayAsync(local, ws, crypto, appCt).ConfigureAwait(false);
+                    using var session = CancellationTokenSource.CreateLinkedTokenSource(appCt);
+                    var watch = path.Data == null ? Task.CompletedTask : QuicPath.WatchAsync(ws, session);
+                    try { await RelayAsync(local, path.Data ?? ws, crypto, session.Token).ConfigureAwait(false); }
+                    finally
+                    {
+                        session.Cancel();
+                        await Ignore(watch).ConfigureAwait(false);
+                    }
                     _log.Info($"tunnel closed for {remoteEp}");
                 }
                 finally
@@ -235,7 +247,7 @@ internal sealed class TunnelClient
         }
     }
 
-    private async Task<EstablishResult> EstablishTunnelAsync(ClientWebSocket ws, CancellationToken ct)
+    private async Task<EstablishResult> EstablishTunnelAsync(ClientWebSocket ws, CancellationToken ct, QuicPath? path = null)
     {
         // Phase 1 & 2 (Mode D only): authenticate to Relay and pair with the site's Agent.
         if (_opt.IsRelayMode)
@@ -308,11 +320,19 @@ internal sealed class TunnelClient
                 hkdfInfo: VeilCrypto.DirectHkdfInfo,
                 ct).ConfigureAwait(false);
 
-            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote));
+            var requestDirect = path != null && _opt.IsRelayMode &&
+                QuicPath.CanAttempt(_opt.QuicAddress, e2eToken, _opt.Server, _opt.Insecure);
+            var sealedOpen = crypto.Seal(RelayProtocol.EncodeOpen(_opt.Remote, requestDirect));
             await ws.SendAsync(sealedOpen, WebSocketMessageType.Binary, true, ct).ConfigureAwait(false);
 
             var plainBuf = new byte[4096];
             var statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
+            if (requestDirect && statusLen > 0 && plainBuf[0] == QuicPath.OfferType)
+            {
+                await path!.ChooseAsync(_opt.QuicAddress!, plainBuf.AsMemory(0, statusLen), ws, crypto, ct);
+                if (path.Data == null) _log.Info("QUIC unavailable; using the paired WSS tunnel");
+                statusLen = await RecvSealedAsync(ws, crypto, plainBuf, ct).ConfigureAwait(false);
+            }
             if (statusLen <= 0)
             {
                 crypto.Dispose();
@@ -351,7 +371,7 @@ internal sealed class TunnelClient
         }
     }
 
-    private async Task RelayAsync(TcpClient local, ClientWebSocket ws, VeilCrypto crypto, CancellationToken ct)
+    private async Task RelayAsync(TcpClient local, WebSocket ws, VeilCrypto crypto, CancellationToken ct)
     {
         await using var tcp = local.GetStream();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -367,13 +387,13 @@ internal sealed class TunnelClient
         try
         {
             if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None)
+                await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.NormalClosure, "done", ct)
                     .ConfigureAwait(false);
         }
         catch { /* ignore */ }
     }
 
-    private async Task PumpTcpToWsAsync(NetworkStream tcp, ClientWebSocket ws, VeilCrypto crypto, CancellationToken ct)
+    private async Task PumpTcpToWsAsync(NetworkStream tcp, WebSocket ws, VeilCrypto crypto, CancellationToken ct)
     {
         var buffer = new byte[_opt.BufferSize];
         try
@@ -393,7 +413,7 @@ internal sealed class TunnelClient
         }
     }
 
-    private async Task PumpWsToTcpAsync(ClientWebSocket ws, NetworkStream tcp, VeilCrypto crypto, CancellationToken ct)
+    private async Task PumpWsToTcpAsync(WebSocket ws, NetworkStream tcp, VeilCrypto crypto, CancellationToken ct)
     {
         var recvCap = Math.Max(_opt.BufferSize, 64 * 1024);
         var sealedBuf = new byte[recvCap + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];

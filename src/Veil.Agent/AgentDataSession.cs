@@ -153,6 +153,12 @@ internal sealed class AgentDataSession
                     return;
                 }
 
+                // Negotiate only inside the authorized E2E session. Exactly one target dial follows.
+                await using var path = new QuicPath();
+                if (open.Quic == 1 && QuicPath.CanAttempt(_options.QuicListenAddress,
+                    _options.E2eToken, _relayUri, _options.Insecure))
+                    await path.OfferAsync(_options.QuicListenAddress!, ws, e2eCrypto, sessionCts.Token);
+
                 // 5) Dial local / LAN TCP target
                 using var tcp = new TcpClient();
                 try
@@ -183,12 +189,15 @@ internal sealed class AgentDataSession
 
                 // 6) Bidirectional encrypted relay
                 await using var netStream = tcp.GetStream();
-                var wsToTcp = RelayWsToTcpAsync(ws, netStream, e2eCrypto, sealedBuf, plainBuf, sessionCts);
-                var tcpToWs = RelayTcpToWsAsync(netStream, ws, e2eCrypto, sessionCts);
+                var data = path.Data ?? ws;
+                var watch = path.Data == null ? Task.CompletedTask : QuicPath.WatchAsync(ws, sessionCts);
+                if (path.Data != null) _logger.LogInformation("[{Sid}] QUIC direct active", sid);
+                var wsToTcp = RelayWsToTcpAsync(data, netStream, e2eCrypto, sealedBuf, plainBuf, sessionCts);
+                var tcpToWs = RelayTcpToWsAsync(netStream, data, e2eCrypto, sessionCts);
 
                 await Task.WhenAny(wsToTcp, tcpToWs).ConfigureAwait(false);
                 sessionCts.Cancel();
-                await Task.WhenAll(IgnoreAsync(wsToTcp), IgnoreAsync(tcpToWs)).ConfigureAwait(false);
+                await Task.WhenAll(IgnoreAsync(wsToTcp), IgnoreAsync(tcpToWs), IgnoreAsync(watch)).ConfigureAwait(false);
 
                 _logger.LogInformation("[{Sid}] tunnel closed user={User} → {Host}:{Port}",
                     sid, _dial.User, host, port);
@@ -199,7 +208,7 @@ internal sealed class AgentDataSession
         {
             _logger.LogWarning(ex, "[{Sid}] E2E crypto error (check e2eToken)", sid);
         }
-        catch (Exception ex) when (ex is WebSocketException or IOException or InvalidOperationException)
+        catch (Exception ex) when (ex is WebSocketException or IOException or InvalidOperationException or System.Security.Authentication.AuthenticationException)
         {
             _logger.LogDebug(ex, "[{Sid}] data session ended", sid);
         }
@@ -212,7 +221,7 @@ internal sealed class AgentDataSession
     }
 
     private async Task RelayWsToTcpAsync(
-        ClientWebSocket ws,
+        WebSocket ws,
         NetworkStream tcp,
         VeilCrypto crypto,
         byte[] sealedBuf,
@@ -244,7 +253,7 @@ internal sealed class AgentDataSession
 
     private async Task RelayTcpToWsAsync(
         NetworkStream tcp,
-        ClientWebSocket ws,
+        WebSocket ws,
         VeilCrypto crypto,
         CancellationTokenSource sessionCts)
     {
