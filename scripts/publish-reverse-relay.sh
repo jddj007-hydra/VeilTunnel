@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Publish Mode D Reverse Relay bundles (Relay, Agent, Client).
+# Set VEILNET=true to include Linux and Windows amd64 QUIC DATAGRAM helpers (Go 1.26+).
 # Usage:
 #   ./scripts/publish-reverse-relay.sh                  # framework-dependent (small)
 #   SELF_CONTAINED=true ./scripts/publish-reverse-relay.sh  # self-contained (zero .NET prereq on target)
@@ -57,6 +58,24 @@ cp "$ROOT/samples/veil.relay.client.config.example.json" "$OUT/client-win-x64/ve
 
 pub "$ROOT/src/Veil.Client/Veil.Client.csproj" linux-x64 "$OUT/client-linux-x64" true
 cp "$ROOT/samples/veil.relay.client.config.example.json" "$OUT/client-linux-x64/veil.json.example"
+
+if [[ "${VEILNET:-false}" == "true" ]]; then
+  mkdir -p "$OUT/agent-win-x64/agent"
+  for platform in linux windows; do
+    rid=linux-x64
+    file=veil-dgram
+    target="$OUT/agent-linux-x64"
+    if [[ "$platform" == windows ]]; then
+      rid=win-x64
+      file=veil-dgram.exe
+      target="$OUT/agent-win-x64/agent"
+    fi
+    CGO_ENABLED=0 GOOS="$platform" GOARCH=amd64 go build -C "$ROOT/tools/veil-dgram" \
+      -mod=readonly -trimpath -o "$(cd "$target" && pwd)/$file" .
+    cp "$target/$file" "$OUT/client-$rid/$file"
+  done
+  echo "Windows VeilNet requires a separate official wintun.dll next to each endpoint executable."
+fi
 
 echo
 echo "Done. Bundles under $OUT:"

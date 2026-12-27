@@ -1,5 +1,7 @@
 # Veil
 
+> [VeilNet 双站点虚拟组网](docs/veilnet.md)（实验性）可使用 Linux TUN 或 Windows Wintun 双向转发 IPv4，支持 QUIC DATAGRAM 直连与中继回退。两端均无需安装 WireGuard。
+
 > [形态 D 可选 QUIC 直连](docs/quic-direct.md)支持独立 UDP 打洞，无需 WireGuard 或预设对端公网地址。由 [Relay](docs/relay-transports.md) 负责配对、授权与回退。两端可分别选用 WSS、WS、原生 TLS、TCP 或 QUIC。仅两端显式配置时尝试直连。
 
 > 实验功能：[Linux WireGuard 直连与中继回退](docs/mesh.md)。默认关闭，保留原有 A–D 模式。

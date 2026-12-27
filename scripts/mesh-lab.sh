@@ -85,8 +85,8 @@ PY
   cat > "$tmp/prelay.json" <<JSON
 {"Kestrel":{"Endpoints":{"Https":{"Url":"https://203.0.113.1:8444","Certificate":{"Path":"$tmp/pcert","KeyPath":"$tmp/pkey"}}}},
  "VeilRelay":{"Native":{"Tls":"203.0.113.1:8445","Certificate":"$tmp/pcert","PrivateKey":"$tmp/pkey"},
- "Users":[{"Name":"tester","Token":"lab-test","AllowedSites":["west","native"],"AllowedTargets":["127.0.0.1:12223"]}],
- "Sites":[{"Id":"west","Token":"lab-agent"},{"Id":"native","Token":"native-agent"}]}}
+ "Users":[{"Name":"tester","Token":"lab-test","AllowedSites":["west","native","vnet"],"AllowedTargets":["127.0.0.1:12223","net://office"]}],
+ "Sites":[{"Id":"west","Token":"lab-agent"},{"Id":"native","Token":"native-agent"},{"Id":"vnet","Token":"vnet-agent","AllowedTargets":["net://office"]}]}}
 JSON
   cat > "$tmp/pagent.json" <<JSON
 {"VeilAgent":{"SiteId":"west","Token":"lab-agent","RelayUrl":"wss://203.0.113.1:8444/api/v1/stream",
@@ -148,6 +148,85 @@ JSON
   run h iptables -D FORWARD -p udp -j DROP
   verify_native 'QUIC punched'
   echo "Verified native TLS pairing, QUIC direct, TLS fallback and QUIC recovery behind two NATs"
+  # VeilNet runs before creating any WireGuard interface. Use a distinct LAN
+  # on each gateway so successful echo requires kernel forwarding in both directions.
+  for i in 1 2; do
+    run "$i" ip link add vinside type veth peer name vgw netns "$ns-lan$i"
+    run "$i" ip addr add "10.61.$i.1/24" dev vinside
+    run "$i" ip link set vinside up
+    run "$i" sysctl -qw net.ipv4.ip_forward=1
+    run "lan$i" ip addr add "10.61.$i.2/24" dev vgw
+    run "lan$i" ip link set vgw up
+    run "lan$i" ip route add "10.61.$((3-i)).0/24" via "10.61.$i.1"
+  done
+  cat > "$tmp/vagent.json" <<JSON
+{"VeilAgent":{"SiteId":"vnet","Token":"vnet-agent","RelayUrl":"tls://203.0.113.1:8445",
+ "E2eToken":"vnet-private","QuicStun":"198.18.1.1:3478","AllowedTargets":["net://office"],
+ "VeilNet":{"Interface":"veil0","Address":"10.88.0.2","Peer":"10.88.0.1","Datagrams":true,
+ "LocalSubnets":["10.61.2.0/24"],"RemoteSubnets":["10.61.1.0/24"]}}}
+JSON
+  cat > "$tmp/vclient.json" <<JSON
+{"nodes":{"test":{"server":"tls://203.0.113.1:8445","site":"vnet","user":"tester","token":"lab-test",
+ "e2eToken":"vnet-private","quicStun":"198.18.1.1:3478","remote":"net://office","reconnectDelay":1,
+ "probeIntervalSeconds":10,"veilNet":{"interface":"veil0","address":"10.88.0.1","peer":"10.88.0.2",
+ "datagrams":true,"localSubnets":["10.61.1.0/24"],"remoteSubnets":["10.61.2.0/24"]}}}}
+JSON
+  run 2 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/vagent.json" >"$tmp/vagent.log" 2>&1 &
+  wait_for grep -q 'Agent online' "$tmp/vagent.log"
+  ip netns exec "$ns-1" env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$client/veil.dll" --config "$tmp/vclient.json" test >"$tmp/vclient.log" 2>&1 &
+  vpid=$!
+  vmode() { grep 'VeilNet veil0 active' "$tmp/vclient.log" | tail -1 | grep -Fq "$1"; }
+  wait_for vmode 'QUIC punched DATAGRAM'
+  run 1 ip -d link show veil0 | grep 'mtu 1120'
+  run 1 ping -nqc 3 -M do -s 1092 -W 2 10.88.0.2
+  run 2 ping -nqc 2 -W 2 10.88.0.1
+  if run 1 ping -nqc 1 -M do -s 1093 -W 1 10.88.0.2; then echo 'oversized DF packet escaped'; exit 1; fi
+  run lan2 python3 -m http.server 12224 --bind 10.61.2.2 --directory "$tmp/payload" >"$tmp/vhttp.log" 2>&1 &
+  run lan2 python3 -u - >"$tmp/vudp.log" 2>&1 <<'PY' &
+import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.bind(("10.61.2.2",12225))
+print("ready")
+while True:
+    data,addr=s.recvfrom(2048)
+    s.sendto(data,addr)
+PY
+  wait_for grep -q ready "$tmp/vudp.log"
+  vcheck() {
+    run lan1 ping -nqc 3 -W 2 10.61.2.2
+    run lan2 ping -nqc 2 -W 2 10.61.1.2
+    run lan1 curl --noproxy '*' -fsS --max-time 20 -w "VeilNet $1 TCP bytes/s %{speed_download}\\n" -o "$tmp/vreceived" http://10.61.2.2:12224/data
+    cmp "$tmp/payload/data" "$tmp/vreceived"
+    run lan1 python3 - <<'PY'
+import socket,os
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.settimeout(3)
+s.connect(("10.61.2.2",12225))
+for size in (0,1,1092):
+    msg=os.urandom(size)
+    s.send(msg)
+    assert s.recv(2048)==msg
+PY
+  }
+  vcheck direct
+  echo "Verified VeilNet QUIC DATAGRAM through two NATs, virtual peers, MTU and both LANs"
+  run h iptables -I FORWARD -p udp -j DROP
+  wait_for vmode 'via relay'
+  vcheck relay
+  run h iptables -D FORWARD -p udp -j DROP
+  wait_for vmode 'QUIC punched DATAGRAM'
+  vcheck recovered
+  echo "Verified VeilNet TLS fallback on active UDP loss and automatic direct recovery"
+  kill -KILL "$vpid"
+  wait "$vpid" || true
+  gone() { ! run "$1" ip link show veil0 >/dev/null 2>&1; }
+  for i in 1 2; do
+    wait_for gone "$i"
+    test -z "$(run "$i" ip route show "10.61.$((3-i)).0/24")"
+    run "$i" ip link del vinside
+    ip netns pids "$ns-lan$i" | xargs -r kill
+  done
+  echo "Verified VeilNet interface and route cleanup after client SIGKILL"
   for site in h 1 2; do
     ip netns pids "$ns-$site" | xargs -r kill
   done

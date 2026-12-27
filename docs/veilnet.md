@@ -1,0 +1,103 @@
+# VeilNet 双站点 IPv4 组网（实验性）
+
+在家庭和公司各放一个网关。家庭运行 Veil Client，公司运行 Veil Agent。两端都向同一个 Relay 发起连接，组网后两边均能主动访问对方。使用现有的 [Relay 部署与证书配置](relay-transports.md)，不需要 WireGuard 或公网入站 TCP 端口。示例中的 Relay 使用原生 TLS，即使 UDP 被封锁，授权和中继也能继续工作。
+
+| 项目 | 家庭 Client | 公司 Agent |
+| --- | --- | --- |
+| 虚拟网卡 | veil0 | veil0 |
+| 虚拟地址 | 10.88.0.1/32 | 10.88.0.2/32 |
+| 本地业务网段 | 192.168.10.0/24 | 192.168.20.0/24 |
+| 对端业务网段 | 192.168.20.0/24 | 192.168.10.0/24 |
+| 假设的网关 LAN 地址 | 192.168.10.5 | 192.168.20.5 |
+
+首版每个 Agent 配置一组静态对端。只转发经过双方授权的 IPv4 单播报文，支持 ICMP、TCP、UDP。没有二层桥接、广播发现、IPv6 内层包、默认路由或自动分配地址。外层仍可选固定 IPv6 候选。要求同一组网的端点与 Relay 一起升级。
+
+## 运行条件
+
+- Linux x64 或 arm64 需要可用的 /dev/net/tun、iproute2 和设置网络接口的权限（通常为 CAP_NET_ADMIN）。已有的普通 Agent 服务可能没有该权限。优先使用隔离的网关进程，保留原来的服务和管理链路。
+- Windows 需要管理员权限，在 Client 和 Agent 的程序目录分别放入架构匹配的[官方 Wintun](https://www.wintun.net/) 的 wintun.dll。只需虚拟网卡驱动，未捆绑驱动或 WireGuard 客户端。确保普通用户不能写程序目录、辅助程序、DLL 或服务配置。
+- .NET 8 负责控制面、网卡和可靠流。启用两端的 Datagrams 并将 veil-dgram（Windows 带 .exe）放到各自程序目录，即可使用独立的 QUIC DATAGRAM。它与父进程通过私有管道交换数据。Relay 无需辅助程序。没有该文件时尝试 .NET QUIC 可靠流，需平台支持和 Linux libmsquic，直连不可用时默认回到中继。
+- 在装有 .NET 8 SDK 与 Go 1.26 的构建机上运行下面的命令。第一条生成现有的 x64 发布包并添加辅助程序。也可只用第二条命令为当前平台构建辅助程序，将产物复制到两端。不要把未核实的二进制放进高权限进程目录。
+
+```sh
+VEILNET=true bash scripts/publish-reverse-relay.sh
+go build -C tools/veil-dgram -mod=readonly -trimpath .
+```
+
+## 配置
+
+确保两地地址不重叠，虚拟 IP 和对端网段不覆盖本地、Relay、STUN 或运维链路。不要让现有 WG 和 VeilNet 同时声明同一条路由。首次测试将两端的 LocalSubnets 和 RemoteSubnets 都设为空数组，先验证虚拟 IP，再给测试网段开通路由。
+
+三个示例请替换所有占位符。单独生成用户、站点、端到端三个不同的高强度随机令牌，端到端令牌仅放在两端。配置文件限制为服务身份可读。示例 192.0.2.10 是文档地址，必须换成可信、实际可达的 IPv4 STUN 服务。两端无需使用同一个 STUN 服务。
+
+### Relay
+
+合并到现有 VeilRelay 配置，保留原来的用户、站点和证书。Relay 用户和站点、Agent 的 AllowedTargets 都必须显式包含同一条 `net://office`。普通 TCP、UDP、星号和 CIDR 规则无法授予组网权限。建议每对网关使用独立的站点和用户。
+
+```json
+{
+  "VeilRelay": {
+    "Users": [{
+      "Name": "home", "Token": "<user-secret>",
+      "AllowedSites": ["office"], "AllowedTargets": ["net://office"]
+    }],
+    "Sites": [{
+      "Id": "office", "Token": "<site-secret>", "AllowedTargets": ["net://office"]
+    }]
+  }
+}
+```
+
+### 公司 Agent
+
+```json
+{
+  "VeilAgent": {
+    "RelayUrl": "tls://relay.example.com:8445",
+    "SiteId": "office", "Token": "<site-secret>", "E2eToken": "<private-e2e-secret>",
+    "QuicStun": "192.0.2.10:3478", "AllowedTargets": ["net://office"],
+    "VeilNet": {
+      "Interface": "veil0", "Address": "10.88.0.2", "Peer": "10.88.0.1",
+      "LocalSubnets": ["192.168.20.0/24"], "RemoteSubnets": ["192.168.10.0/24"],
+      "Mtu": 1120, "Datagrams": true
+    }
+  }
+}
+```
+
+### 家庭 Client
+
+```json
+{
+  "nodes": {
+    "office": {
+      "server": "tls://relay.example.com:8445", "site": "office", "user": "home",
+      "token": "<user-secret>", "e2eToken": "<private-e2e-secret>", "remote": "net://office",
+      "quicStun": "192.0.2.10:3478", "connectionMode": "auto",
+      "probeIntervalSeconds": 30, "reconnect": true, "reconnectDelay": 3,
+      "veilNet": {
+        "interface": "veil0", "address": "10.88.0.1", "peer": "10.88.0.2",
+        "localSubnets": ["192.168.10.0/24"], "remoteSubnets": ["192.168.20.0/24"],
+        "mtu": 1120, "datagrams": true
+      }
+    }
+  }
+}
+```
+
+在公司启动 `veil-agent --config agent.json`，看到站点上线后在家启动 `veil --config veil.json office`。该节点无需 local 端口。日志出现 VeilNet active 或 VeilNet veil0 active 后，在家 ping 10.88.0.2，在公司 ping 10.88.0.1。若防火墙默认阻止入站 ICMP，只对授权对端和测试接口添加必要规则。
+
+## 路由和防火墙
+
+- 虚拟网卡只在端到端握手和地址计划核对成功后创建。Agent 只采用本地配置。两端 Address 与 Peer、LocalSubnets 与 RemoteSubnets 必须互为镜像，每侧最多 16 个互不重叠的 RFC 1918 私网前缀。MTU 必须相同。网卡命名使用字母开头的 1–15 位 ASCII 字母、数字、短横线或下划线。
+- 程序只给新接口配置本地 /32、对端 /32 和远端业务路由。不会修改系统默认路由，不自动开启 IP 转发、NAT 或放宽防火墙。退出或会话失效时释放接口及其路由。先核查地址、已有策略路由和静态路由冲突。
+- 其他 LAN 主机也需要访问时，在两个网关上启用受控 IPv4 转发，同时设置双向转发规则。家庭主路由添加到 192.168.20.0/24 经 192.168.10.5 的路由，公司主路由添加到 192.168.10.0/24 经 192.168.20.5 的路由。若 Veil 所在网关本身就是主路由，可直接使用其接口路由。
+- 网段授权允许整个前缀内的源地址及所有 IP 协议。不要把它当单机身份认证。限制敏感端口、管理面、来源和跨网转发范围，必要时使用 /32 与主机防火墙。对端包在写入网卡前检查 IPv4 基本头、长度、源和目的范围。不转发 IP 选项。
+
+## 故障、性能与回滚
+
+- `QUIC punched DATAGRAM` 表示打洞后走数据报，`QUIC direct DATAGRAM` 表示固定地址或 IPv6 直连，`stream` 表示可靠 QUIC 流，`via relay` 表示中继。配对和撤权需要 Relay 在线。直连使用端到端传递的临时证书指纹与一次性票据认证。数据报由 QUIC TLS 保护，允许丢失和乱序。可靠流继续使用 Veil 密封帧。
+- MTU 可选 576–1150，默认 1120。限制为 1200 字节 QUIC 外层载荷留出空间。发送队列最多 64 个 IP 包，满时丢弃新包。保留路径 MTU 发现所需的 ICMP。远端网关 Linux 可用 `ping -M do -s 1092 10.88.0.1` 核验 1120 字节内层 MTU。
+- VeilNet 的 auto 在启动时直接试连。直连断开后按 reconnectDelay 重建，打洞失败可走中继。probeIntervalSeconds 为正时，auto 或 prefer-direct 在中继期间定期探测，需额外一个并发名额。探通后重建会话。切换期间网卡和路由会短暂消失，已有 TCP 连接可能中断。对于不允许走其他路径的目标，另用防火墙限制出口。
+- 临时停用直连可将 connectionMode 改成 relay-only 并重启 Client。direct-only 禁止中继业务数据。要撤销组网，可从 Relay 用户或站点移除精确授权，停止对应的 Client 和 Agent，检查接口和路由消失，再恢复原来的静态路由、转发和防火墙设置。
+- [集成实验](../scripts/mesh-lab.sh) 在独立网络命名空间中创建两个 NAT、两个网关和两台 LAN 主机，在创建 WG 接口前测量两地 ping、1 MiB TCP 文件传输、UDP 边界、直连中断与恢复。CI 数据只适合验证代码行为和建立实验基线。Windows CI 使用系统真实 Wintun 驱动，跨网关链路实验在 Linux 运行。

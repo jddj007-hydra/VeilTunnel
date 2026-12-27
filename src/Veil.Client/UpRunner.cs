@@ -77,8 +77,12 @@ internal static class UpRunner
             {
                 var opt = ConfigStore.ToOptions(node, ForNode(cli));
                 var client = new TunnelClient(opt, new Log(opt.LogLevel, node.Name));
-                var ep = client.Listen();
-                st.Local = $"{ep.Address}:{ep.Port}";
+                if (opt.VeilNet != null) st.Local = opt.VeilNet.Interface;
+                else
+                {
+                    var ep = client.Listen();
+                    st.Local = $"{ep.Address}:{ep.Port}";
+                }
                 st.State = UpNodeStatus.Listening;
                 running.Add((node, client, st));
             }
@@ -117,11 +121,12 @@ internal static class UpRunner
         Task probes = Task.CompletedTask;
         if (!cli.NoProbe)
         {
-            foreach (var r in running)
+            var probeNodes = running.Where(r => r.Node.VeilNet == null).ToArray();
+            foreach (var r in probeNodes)
                 r.State.Probe = UpNodeStatus.ProbePending;
             UpStatusStore.Save(status);
 
-            probes = Task.WhenAll(running.Select(async r =>
+            probes = Task.WhenAll(probeNodes.Select(async r =>
             {
                 var result = await r.Client.ProbeAsync(AppShutdown.Token).ConfigureAwait(false);
                 // The accept loop may mark this row Failed at the same time; mutate under the

@@ -1,6 +1,6 @@
 # 形态 D 的接入、直连与回退
 
-家庭与公司两端都能出站访问同一个 Relay 时，先按[反向中继指南](reverse-relay.md)配置用户、站点和目标权限。每端可以独立选协议。要让两个子网互通，仍使用 [WG Mesh](mesh.md)。本页的 QUIC 直连只处理指定的 TCP 或 UDP 端口。WG 路由管理保留 WSS 要求。
+家庭与公司两端都能出站访问同一个 Relay 时，先按[反向中继指南](reverse-relay.md)配置用户、站点和目标权限。每端可以独立选协议。要让两个子网互通，可选 [VeilNet](veilnet.md) 或 [WG Mesh](mesh.md)。本页的 QUIC 直连只处理指定的 TCP 或 UDP 端口。WG 路由管理保留 WSS 要求。
 
 ## 原生 TLS 接入示例
 

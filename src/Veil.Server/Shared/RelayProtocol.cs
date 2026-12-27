@@ -69,6 +69,10 @@ internal static class RelayProtocol
         public string? UdpEndpoint { get; set; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public string? Candidate { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? NetworkPlan { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Datagrams { get; set; }
         public string T { get; set; } = string.Empty;
     }
 
@@ -112,10 +116,10 @@ internal static class RelayProtocol
     }
 
     public static byte[] EncodeOpen(string target, bool quic = false, string? udpEndpoint = null, bool strict = false,
-        bool probe = false, string? candidate = null)
+        bool probe = false, string? candidate = null, string? networkPlan = null, bool datagrams = false)
         => EncodeJsonFrame(probe ? MsgProbeDirect : strict ? MsgRequireDirect : MsgOpen,
             new OpenRequest { T = target, Quic = udpEndpoint != null ? 2 : quic ? (candidate == "ipv6" ? 3 : 1) : 0,
-                UdpEndpoint = udpEndpoint, Candidate = candidate });
+                UdpEndpoint = udpEndpoint, Candidate = candidate, NetworkPlan = networkPlan, Datagrams = datagrams });
 
     public static bool TryDecodeOpen(ReadOnlySpan<byte> data, out OpenRequest? req, out string? error)
     {
