@@ -64,11 +64,19 @@ VeilTunnel/
 ├── LICENSE
 ├── docs/
 │   ├── reverse-relay.md               # 形态 D：反向中继完整架构、分权与部署指南
+│   ├── veilnet.md                     # 双站点 IPv4 组网
+│   ├── multisite.md                   # 多站点路由、容灾与压测
+│   ├── operations.md                  # 预检、站点发现、凭据轮换与回滚
 │   └── multi-node-cli.md
+├── deploy/
+│   ├── multisite/                     # 离线配置生成、发现工具和 systemd 单元
+│   └── openwrt/                       # 网关安装、预检和 procd 服务
 ├── scripts/
 │   ├── pack.sh                        # 打包 Veil.Server.nupkg
+│   ├── publish-gateway.sh             # Linux 与 OpenWrt 网关打包
 │   ├── publish-reverse-relay.sh       # 一键发布 Relay / Agent / Client 交付包
 │   └── launch-rdp.cmd                 # Windows 客户双击一键启动隧道 + mstsc
+├── tools/veil-dgram/                  # 可选的 Go QUIC DATAGRAM 辅助程序
 ├── src/
 │   ├── Veil.Server/                   # NuGet 库（A/B/C 正向 + D 反向中继中间件）
 │   ├── Veil.Relay/                    # D：公网中转服务端（支持热重载分权与 /admin/sites）
@@ -579,6 +587,21 @@ location /api/ {
 形态 C：对外不需要隧道 location；内网 nginx 见 `samples/Veil.Edge/deploy/nginx.example.conf`。
 
 ---
+
+## 开发与回归测试
+
+在仓库根目录执行。基础测试使用 .NET 8 SDK，多站点管理工具使用 Python 3.10+，可选的 QUIC DATAGRAM 辅助程序使用 Go 1.26。
+
+```sh
+dotnet build Veil.sln -c Release
+dotnet test Veil.sln -c Release --no-build
+python3 -B -m unittest discover -s deploy/multisite -p 'test_*.py'
+go vet -C tools/veil-dgram -mod=readonly ./...
+```
+
+本地缺少原生 QUIC、辅助程序或对应驱动时，部分平台用例会直接返回。要验证实际数据路径，请按 [Mesh Linux 工作流](.github/workflows/mesh.yml) 准备依赖并设置 `VEIL_REQUIRE_QUIC=1` 和 `VEIL_REQUIRE_DGRAM=1`。驱动、网络命名空间和服务启停实验只在隔离的测试机上运行。
+
+提交到 `main` 或向它发起 PR 时，CI 会运行 Linux 与 Windows 传输测试、双 NAT 恢复、三站点负载和 [x64、ARM64 网关验收](.github/workflows/gateways.yml)。需要延长三站点测试时，按[长稳验收](docs/multisite.md#长稳验收)手动指定时长。
 
 ## 本地快速验证（无 SSH 也行）
 
