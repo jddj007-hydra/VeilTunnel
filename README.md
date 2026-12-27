@@ -1,45 +1,38 @@
 # Veil
 
-> [VeilNet 运维与切换验证](docs/operations.md)（实验性）涵盖跨平台预检、多 Relay 站点发现、集中配置和密钥轮换、网卡保留与 WireGuard 对照测试。
+Veil 用 .NET 在已授权的主机之间转发端口。客户端能访问隧道入口时，可嵌入 ASP.NET Core 或独立部署。目标机在 NAT 后面时，可由 Agent 主动连接 Relay。
 
-> [VeilNet 多站点组网、动态路由与多中继容灾](docs/multisite.md)（实验性）提供三站点配置生成器、Linux systemd 模板和长稳测试。
+**先验证本机能否转发。** 在 Linux 仓库根目录执行 `bash scripts/smoke-local.sh`。脚本只使用回环地址，依赖和预期结果见[本地快速验证](#本地快速验证)。
 
-> [VeilNet 双站点虚拟组网](docs/veilnet.md)（实验性）可使用 Linux TUN 或 Windows Wintun 双向转发 IPv4，支持 QUIC DATAGRAM 直连与中继回退。两端均无需安装 WireGuard。另见 [Linux ARM64、x64 和 OpenWrt 部署指南](docs/gateways.md)。
+| 需要完成的事 | 从这里开始 |
+| --- | --- |
+| 把隧道接入已有 API，或与业务分开部署 | 下方的形态 A、B、C |
+| 访问没有公网入口的主机，转发 SSH 或 RDP | [反向中继 D](docs/reverse-relay.md) · [其他接入方式和 UDP](docs/relay-transports.md) · [可选 QUIC 直连](docs/quic-direct.md) |
+| 用一个客户端管理多个节点 | [多节点 CLI](docs/multi-node-cli.md) |
+| 两地或多地互访整个 IPv4 子网（实验性） | [双站点](docs/veilnet.md) · [多站点](docs/multisite.md) · [网关包](docs/gateways.md) · [检查与撤回](docs/operations.md) |
+| 在 Linux 上管理 WireGuard 路由（实验性） | [WireGuard 实验](docs/mesh.md) |
 
-> [形态 D 可选 QUIC 直连](docs/quic-direct.md)支持独立 UDP 打洞，无需 WireGuard 或预设对端公网地址。由 [Relay](docs/relay-transports.md) 负责配对、授权与回退。两端可分别选用 WSS、WS、原生 TLS、TCP 或 QUIC。仅两端显式配置时尝试直连。
+仅在自己拥有或获准使用的主机上操作。A–C 的默认目标是本机回环地址的 22 端口。D 需分别配置站点、用户和 Agent 的权限。公网优先使用校验证书的 WSS、TLS 或 QUIC。
 
-> 实验功能：[Linux WireGuard 直连与中继回退](docs/mesh.md)。默认关闭，保留原有 A–D 模式。
-
-轻量级 .NET WebSocket ↔ TCP 隧道。
-
-- **Server（NuGet：`Veil.Server`）**：可嵌入 ASP.NET Core 的 Middleware / Endpoint（正向隧道 + 反向中继）  
-- **Relay / Agent（形态 D 反向中继）**：公网 `veil-relay` + 客户内网无公网 IP 独立服务 `veil-agent`，支持多站点多用户分权、热重载即时吊销、端到端加密  
-- **Client**：独立控制台 `veil`，支持直连与反向中继、多节点 `up` 与一键 `veil rdp` 启动 Windows `mstsc`  
-- **四种产品形态 A / B / C / D**：按目标主机有无公网 IP 与运维需要选
-
-设计参考 [Chisel](https://github.com/jpillora/chisel) 与 [WSTunnel](https://github.com/erebe/wstunnel)，协议与路径刻意保持普通 API 外观。
-
-> 仅用于你拥有或已获授权的主机。默认白名单只允许回环地址上的目标端口。
-
----
+设计参考 [Chisel](https://github.com/jpillora/chisel) 和 [wstunnel](https://github.com/erebe/wstunnel)。
 
 ## 四种产品形态（A / B / C / D）
 
-四种都是一等公民，按场景选，不强制最重的形态。
+A–C 需要客户端能访问隧道入口。在局域网内或有反向代理时，目标机本身可以没有公网 IP。下表的入口指客户端实际连接的位置。
 
-| 形态 | 是什么 | 目标机需公网 IP | 样例 / 交付物 | 重启业务服务端 | 复杂度 |
+| 形态 | 是什么 | 客户端需要访问的入口 | 样例 / 交付物 | 重启业务服务端 | 复杂度 |
 |------|--------|-----------------|---------------|----------------|--------|
-| **A. 嵌入 Embed** | Veil 进业务 WebAPI 同进程 | 需要 | `Veil.Server` NuGet + `Veil.Demo` | **断隧道** | 最低 |
-| **B. 侧车 Sidecar** | 独立小进程只跑 Veil，**另端口**；网站仍走原 nginx | 需要 | `Veil.Sidecar` | 不断 | 中 |
-| **C. Edge 在前** | Edge 做对外入口：隧道 + 反代到 nginx/API | 需要 | `Veil.Edge` + `Veil.Backend` | 不断 | 高 |
-| **D. 反向中继 Relay** | 客户内网 `Veil.Agent` 主动出站连公网 `Veil.Relay` | **不需要**（能出站 443 即可） | `Veil.Relay` + `Veil.Agent` + `veil rdp` | **不断**（独立系统服务） | 中高 |
+| **A. 嵌入 Embed** | Veil 进业务 WebAPI 同进程 | 业务 API | `Veil.Server` NuGet + `Veil.Demo` | **断隧道** | 最低 |
+| **B. 侧车 Sidecar** | 独立小进程只跑 Veil，**另端口**；网站仍走原 nginx | 侧车端口 | `Veil.Sidecar` | 不断 | 中 |
+| **C. Edge 在前** | Edge 做对外入口：隧道 + 反代到 nginx/API | Edge 入口 | `Veil.Edge` + `Veil.Backend` | 不断 | 高 |
+| **D. 反向中继 Relay** | 客户内网 `Veil.Agent` 主动出站连公网 `Veil.Relay` | Relay（Agent 也要能出站访问） | `Veil.Relay` + `Veil.Agent` + `veil rdp` | **不断**（独立系统服务） | 中高 |
 
 **怎么选：**
 
 - 只是试玩 / 能接受掉线再连 → **A**  
-- 目标机有公网 IP、发版不断 SSH、不想动整站入口 → **B**（运维口独立端口，防火墙收紧）  
-- 目标机有公网 IP、要单一域名入口 → **C**  
-- **目标机在客户内网/NAT 后无公网 IP**、要远程桌面 `3389` / `22` 且分权赋能客户与运维 → **D**（完整指南见 [`docs/reverse-relay.md`](docs/reverse-relay.md)）
+- 客户端可访问独立入口，希望重启业务时保留 SSH → **B**（运维口独立端口，防火墙收紧）
+- 隧道和站点共用一个入口 → **C**
+- 客户端无法直接访问内网入口，需要为客户与运维分别授权 RDP（3389）或 SSH（22）→ **D**（完整指南见 [`docs/reverse-relay.md`](docs/reverse-relay.md)）
 
 **原则：** 隧道进程的生命周期，必须长于你要用它去重启的那个进程。  
 A 的生命线 = WebAPI；B/C 的生命线 = 侧车 / Edge；D 的生命线 = 客户机独立 `VeilAgent` 系统服务。
@@ -72,6 +65,7 @@ VeilTunnel/
 │   ├── multisite/                     # 离线配置生成、发现工具和 systemd 单元
 │   └── openwrt/                       # 网关安装、预检和 procd 服务
 ├── scripts/
+│   ├── smoke-local.sh                 # 本机回环转发验证
 │   ├── pack.sh                        # 打包 Veil.Server.nupkg
 │   ├── publish-gateway.sh             # Linux 与 OpenWrt 网关打包
 │   ├── publish-reverse-relay.sh       # 一键发布 Relay / Agent / Client 交付包
@@ -83,7 +77,7 @@ VeilTunnel/
 │   ├── Veil.Agent/                    # D：客户内网独立反向代理（Windows 服务 / systemd）
 │   └── Veil.Client/                   # 控制台 veil（支持 A/B/C/D、veil up、veil rdp）
 ├── tests/
-│   └── Veil.Tests/                    # 单元 + 端到端集成测试（正向与反向中继全覆盖）
+│   └── Veil.Tests/                    # 单元测试及正向、反向中继集成测试
 └── samples/
     ├── Veil.Demo/                     # A：嵌入 quickstart
     ├── Veil.Sidecar/                  # B：独立隧道宿主（无反代）
@@ -96,7 +90,7 @@ VeilTunnel/
 
 ## 协议（简要）
 
-WebSocket 建立后：
+下列握手适用于 A–C 的 WebSocket 隧道。形态 D 还要由 Relay 验证站点、用户和目标权限，详见[配对流程](docs/reverse-relay.md)。
 
 1. **应用层 E2E 握手（明文，仅公钥）**  
    - C→S：`[0x10][u16be spkiLen][P-256 SPKI]`  
@@ -108,13 +102,9 @@ WebSocket 建立后：
    - open：`[0x01][u16be jsonLen][{"t":"127.0.0.1:22"}]`  
    - status：`[0x02][u8 status][u16be msgLen][msg]`
 
-因此即便走明文 `ws://:80`，或 WAF 持有站点证书做了 TLS 卸载，中间人也**看不到**目标地址和 TCP/SSH 内容，只能看到不透明二进制。
+A–C 的 `Veil:Token` 参与会话密钥派生，HTTP 升级请求不传该令牌。令牌不匹配时，服务端会关闭会话。生产环境须设置足够长的随机值。
 
-**认证只走 E2E：** Token 仅参与会话密钥派生（混入 HKDF IKM），**永远不出现在** HTTP Header / Query / Bearer。  
-升级请求看起来像普通浏览器 WebSocket；WAF / 反代 access log 里没有密钥。  
-错误 Token ⇒ 密封 open 帧 GCM 解不开 ⇒ 会话直接关闭。
-
----
+D 使用独立的站点和用户令牌进行中继认证。Relay 需要知道请求的站点和目标。额外的 `E2eToken` 只分发给两端。管理 API 的 `AdminToken` 通过 HTTP Bearer 认证，必须单独保管。
 
 ## 形态 A：嵌入 WebAPI（NuGet）
 
@@ -122,17 +112,21 @@ WebSocket 建立后：
 
 ### 安装
 
-**NuGet（推荐）：**
+**从本地包创建示例应用**
+
+在仓库根目录执行。以下命令在新目录创建项目，只为本次安装指定本地源。NuGet 会先查找[全局包目录](https://learn.microsoft.com/nuget/consume-packages/managing-the-global-packages-and-cache-folders)中相同编号和版本的包。反复用 `1.0.0` 打包时，即使指定了新目录，也可能加载旧程序集。示例为每次试用生成带时间戳的预发布版本。
 
 ```bash
-# 从 nuget.org（发布后）
-dotnet add package Veil.Server
-
-# 或本地打包
-./scripts/pack.sh
-dotnet nuget add source "$(pwd)/artifacts/nuget" --name veil-local
-dotnet add package Veil.Server --source veil-local
+version="1.0.0-local.$(date +%s)"
+package_dir="$PWD/artifacts/nuget/local"
+OUT="$package_dir" VERSION="$version" ./scripts/pack.sh
+example_dir="$(mktemp -d)"
+dotnet new web --name VeilExample --output "$example_dir" --framework net10.0 --no-restore
+dotnet add "$example_dir/VeilExample.csproj" package Veil.Server --version "$version" --source "$package_dir"
+printf '项目目录 %s\n' "$example_dir"
 ```
+
+修改打包版本后，安装时用相同的版本号。下面的两个示例分别替换新项目中的 `Program.cs` 和 `appsettings.json`。已有应用只合并所需配置。
 
 **项目引用 / 源码：**
 
@@ -146,6 +140,9 @@ dotnet add YourWebApi.csproj reference path/to/Veil.Server/Veil.Server.csproj
 using Veil.Server;
 
 var builder = WebApplication.CreateBuilder(args);
+
+if (string.IsNullOrWhiteSpace(builder.Configuration["Veil:Token"]))
+    throw new InvalidOperationException("Set Veil__Token before startup.");
 
 builder.Services.AddVeil(builder.Configuration);
 // 或：
@@ -167,7 +164,7 @@ app.UseVeil();            // Middleware，路径 = Veil:Path
 // app.MapVeil();         // 或 Minimal API
 // app.MapVeil("/internal/sync");
 
-app.MapControllers();
+app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 app.Run();
 ```
 
@@ -177,7 +174,7 @@ app.Run();
 {
   "Veil": {
     "Path": "/api/v1/stream",
-    "Token": "use-a-long-random-secret",
+    "Token": "",
     "AllowedTargets": [
       "127.0.0.1:22",
       "localhost:22",
@@ -192,8 +189,12 @@ app.Run();
 ```
 
 ```bash
+# 启动前在当前终端设置令牌。关闭进程后执行 unset Veil__Token
 export Veil__Token="$(openssl rand -hex 32)"
+dotnet run --project "$example_dir/VeilExample.csproj" --no-launch-profile -- --urls http://127.0.0.1:5080
 ```
+
+另开终端执行 `curl -fsS http://127.0.0.1:5080/health`，应返回 `{"status":"healthy"}`。这一步验证宿主启动。通过隧道的检查见[本地快速验证](#本地快速验证)。使用 MVC 控制器的项目还需在构建应用前调用 `builder.Services.AddControllers()`，然后再映射 `app.MapControllers()`。
 
 ### 配置项
 
@@ -206,6 +207,10 @@ export Veil__Token="$(openssl rand -hex 32)"
 | `IdleTimeout` | 双向空闲超时，`00:00:00` = 不限制 | 30m |
 | `BufferSize` | 单方向缓冲区 | 16384 |
 | `MaxSessions` | 最大并发，`0` = 不限制 | 64 |
+
+**升级前核对目标列表。** A–C 使用 `AddVeil(IConfiguration)` 时，显式的 `AllowedTargets` 会替换内置列表。省略该键才保留默认的回环 SSH 目标。如果还要访问 22 端口，请将它列入清单。单个 JSON 来源下，`[]` 或 `null` 都不会允许任何目标。
+
+ASP.NET Core 先按索引合并各个配置来源。例如，文件里有 9100、9200 两项，只用环境变量 `Veil__AllowedTargets__0` 改为 9022，最终仍有 9022、9200 两项。后加的空数组也可能保留旧项。请在同一个来源维护完整列表，撤回目标时核对最终生效值。形态 D 的授权见[反向中继指南](docs/reverse-relay.md)。
 
 ### 代价
 
@@ -392,10 +397,10 @@ VERSION=1.0.1 ./scripts/pack.sh
 ls artifacts/nuget/Veil.Server.*.nupkg
 ```
 
-推到 nuget.org（需 API Key）：
+发布到 nuget.org 前，检查包版本、内容和发布权限。只指定已审核的文件，避免把本地试用包一起上传。下例假定已为目标源配置发布凭据。若在 CI 中传入密钥，请参照 [dotnet nuget push 的参数说明](https://learn.microsoft.com/zh-cn/dotnet/core/tools/dotnet-nuget-push)使用受保护的密钥变量，避免在日志中输出实际值。
 
 ```bash
-dotnet nuget push artifacts/nuget/Veil.Server.*.nupkg --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+dotnet nuget push artifacts/nuget/Veil.Server.1.0.1.nupkg --source https://api.nuget.org/v3/index.json
 ```
 
 库本身**零额外 PackageReference**，仅 `FrameworkReference` → `Microsoft.AspNetCore.App`。  
@@ -409,7 +414,7 @@ Client / Edge 样例不打进此包。
 
 ```bash
 dotnet build src/Veil.Client/Veil.Client.csproj -c Release
-# 输出: src/Veil.Client/bin/Release/net8.0/veil
+# 输出: src/Veil.Client/bin/Release/net10.0/veil
 ```
 
 发布单文件（可选）：
@@ -435,9 +440,11 @@ veil_c office     # 只启动名为 office 的节点
 veil_c up home office   # 只启动这几个（忽略 enabled）
 ```
 
-`up` 起来后会对每个节点做一次握手探测（连服务器 → E2E 握手 → Open），Token 错、服务器不通、远端不可达都会立刻打在日志和 `status` 里，而不是等到第一次 `ssh` 才发现。一个节点端口被占或 Token 文件缺失只影响它自己。`--no-probe` 可跳过探测。
+`up` 在启动时探测普通端口转发节点，`--no-probe` 可关闭。探测会尝试打开目标，短连接也可能出现在目标服务日志中。端口占用或令牌文件缺失通常只影响对应节点。VeilNet 的地址冲突会使整组校验失败。
 
-配置查找顺序：`--config` / `-c` → 环境变量 `VEIL_CONFIG` → 当前目录 `veil.json` → `~/.config/veil/config.json`（Windows：`%APPDATA%\veil\config.json`）。
+`status` 展示本地进程和启动探测结果。查询时使用和 `up` 相同的配置文件。VeilNet 节点跳过普通探测，见[网关排查步骤](docs/operations.md#查看一台网关)。
+
+优先使用 `--config` / `-c` 或环境变量 `VEIL_CONFIG`，指定的文件不存在时会报错。两者都未设置时，依次尝试当前目录的 `veil.json`、`veil.config.json`、平台默认路径、`~/.veil/config.json`、`~/.veil.json`。Linux 默认路径为 `$XDG_CONFIG_HOME/veil/config.json`，未设置时为 `~/.config/veil/config.json`。Windows 默认为 `%APPDATA%\veil\config.json`。
 
 ```json
 {
@@ -528,7 +535,7 @@ veil client \
 | `--config, -c` | 指定配置文件 |
 | `--node, -n` | 配置里的节点名 |
 | `--server, -s` | `ws://` 或 `wss://` 完整 URL。指定站点时还可使用 `tls://`、`tcp://`、`quic://` 加主机与端口 |
-| `--token, -t` | 共享密钥（**只进 E2E KDF，永不进 HTTP**） |
+| `--token, -t` | A–C 使用隧道共享令牌，D 使用 Relay 用户令牌。日常使用优先选配置文件中的环境变量引用或 `tokenFile` |
 | `--local, -l` | 本地监听，`2222` / `127.0.0.1:2222` / `0.0.0.0:2222` |
 | `--remote, -r` | 服务器本机目标（须在白名单内） |
 | `--no-reconnect` | 握手失败不重试 |
@@ -590,7 +597,7 @@ location /api/ {
 
 ## 开发与回归测试
 
-在仓库根目录执行。基础测试使用 .NET 8 SDK，多站点管理工具使用 Python 3.10+，可选的 QUIC DATAGRAM 辅助程序使用 Go 1.26。
+在仓库根目录执行。基础测试使用 .NET 10 SDK，多站点管理工具使用 Python 3.10+，可选的 QUIC DATAGRAM 辅助程序使用 Go 1.26。
 
 ```sh
 dotnet build Veil.sln -c Release
@@ -603,48 +610,46 @@ go vet -C tools/veil-dgram -mod=readonly ./...
 
 提交到 `main` 或向它发起 PR 时，CI 会运行 Linux 与 Windows 传输测试、双 NAT 恢复、三站点负载和 [x64、ARM64 网关验收](.github/workflows/gateways.yml)。需要延长三站点测试时，按[长稳验收](docs/multisite.md#长稳验收)手动指定时长。
 
-## 本地快速验证（无 SSH 也行）
+## 本地快速验证
 
-用本机任意 TCP 服务代替 22：
+在 Linux 上准备 .NET 10 SDK、Bash、curl、OpenSSL 和 iproute2 的 `ss`。首次还原依赖可能需要访问包源。保留本机 5080 和 19022 端口空闲，无需 SSH、管理员权限或修改样例文件。
 
-```bash
-# 终端 A — 假目标
-python3 -c 'import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(("127.0.0.1",9022));s.listen(1);c,_=s.accept();
-import sys
-while True:
- d=c.recv(4096)
- if not d:break
- c.sendall(d)' &
-
-# 把 Demo 白名单加上 127.0.0.1:9022 后启动 Demo
-# 终端 B
-dotnet run --project samples/Veil.Demo --urls http://127.0.0.1:5080
-
-# 终端 C
-dotnet run --project src/Veil.Client -- client \
-  -s ws://127.0.0.1:5080/api/v1/stream -t dev-change-me -l 19022 -r 127.0.0.1:9022
-
-# 终端 D
-echo hello | nc -q1 127.0.0.1 19022
+```sh
+bash scripts/smoke-local.sh
 ```
 
----
+脚本在临时目录发布 Demo 和 Client。测试进程使用独立配置，只允许转发到 `127.0.0.1:5080`。脚本先直连 Demo，再通过 Client 的 19022 端口请求同一服务的 `/health`，并检查客户端的建连日志。成功后最后一行应为下列内容。
+
+```text
+PASS 127.0.0.1:19022 -> Veil.Demo -> 127.0.0.1:5080/health
+```
+
+脚本退出时清理临时进程和目录。若 5080 检查失败，先核对构建输出和 `dotnet --list-runtimes`。若仅 19022 失败，检查端口占用和本地代理设置。该实验只覆盖形态 A 的回环转发，不能证明公网、反向中继或组网可用。
+
+### 检查文档和网关包
+
+改动说明或发布脚本后，可用 Python 3.10 及以上版本检查本地链接、标题和 JSON 示例。校验工具使用单独的虚拟环境，运行 Veil 无需安装这些依赖。
+
+```bash
+python3 -m venv "$HOME/.venvs/veil-docs"
+py="$HOME/.venvs/veil-docs/bin/python"
+"$py" -m pip install --only-binary=:all: --require-hashes -r scripts/requirements-docs.txt
+"$py" -B scripts/check-docs.py
+```
+
+检查已解压的网关包时，加上 `--package` 和包含 `gateways.md` 的目录。网关 CI 会分别检查仓库和本次构建的每个包。检查不访问外部链接。
 
 ## 安全说明
 
-1. **Token**：生产必须设置长随机 Token；**只**绑定 E2E 会话密钥，代码路径上不存在 Header/Query 发送。  
-2. **E2E**：WS 内 AES-GCM，WAF 即使卸 TLS 也读不到目标与 TCP 内容。  
-3. **白名单**：`AllowedTargets` 默认仅 loopback:22，切勿配成开放代理。  
-4. **TLS**：公网仍建议 `wss://`（保护升级元数据与流量形态）；E2E 与 TLS 互补而非互斥。  
-5. **隐蔽性**：路径可改成与现有 API 一致；升级请求无鉴权头；帧内无产品名字符串。  
-6. **权限**：隧道只能打到服务器本机白名单端口。  
-7. **进程分离**：B 的 `Veil.Sidecar` 端口防火墙收紧；C 的 Backend / 内网 nginx 绑 loopback，仅 Edge（或 LB→Edge）对外。
-
----
+1. 为每种用途配置独立的长随机令牌。示例值只供本机试验。避免将真实值放进命令行参数、仓库或日志。
+2. 核对实际生效的 `AllowedTargets`，只开放获准的目标。客户端监听优先绑定回环地址。
+3. 公网使用验证服务器证书的传输。A–C 选 WSS，D 可选 WSS、TLS 或 QUIC。生产环境保留证书校验。
+4. D 的管理令牌只给管理端。限制管理 API 的来源和日志访问，远程查询使用 HTTPS。详见[运维指南](docs/operations.md)。
+5. B 只向授权来源开放侧车端口。C 只对外提供 Edge 入口，保护后端与内部反向代理。
 
 ## 依赖与目标框架
 
-- .NET 8（也可用 .NET 9 改 `TargetFramework`）
+- 使用 .NET 10 SDK。客户端、Agent、Relay 和样例目标为 `net10.0`。Veil.Server 另含 `net8.0` 兼容资产，供原有嵌入式宿主迁移。按 [Microsoft 支持策略](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)，旧宿主的 .NET 8 运行时已于 2026 年 11 月 10 日结束支持。
 - **Veil.Server**（NuGet）：仅 `FrameworkReference` → `Microsoft.AspNetCore.App`，无额外包依赖
 - Client：仅 BCL（`ClientWebSocket` / `TcpListener`）
 - Sidecar 样例：仅 `Veil.Server`，无反代、无业务 API

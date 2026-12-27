@@ -21,5 +21,5 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 
-# Edit /opt/veil/agent/appsettings.json (chmod 600) to set RelayUrl, SiteId, Token, AllowedTargets.
+# Edit /opt/veil/agent/appsettings.json (owner root:veil, mode 0640) to set RelayUrl, SiteId, Token, AllowedTargets.
 # Setting Enabled=false pauses the outbound tunnel immediately via hot-reload.

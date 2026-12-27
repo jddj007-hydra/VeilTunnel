@@ -20,14 +20,7 @@ internal static class RdpCommand
         var log = new Log(opt.LogLevel, node?.Name ?? "rdp");
         var client = new TunnelClient(opt, log);
 
-        // If `veil up` is already running and listening on this node's port, reuse it directly.
-        var up = UpStatusStore.TryLoadLive();
-        var reusedListener = node is not null &&
-                             up is not null &&
-                             up.Nodes.TryGetValue(node.Name, out var upNode) &&
-                             upNode.State == UpNodeStatus.Listening;
-
-        if (reusedListener)
+        if (CanReuseListener(UpStatusStore.TryLoadLive(), cfg?.Path, opt, cli))
         {
             if (!cli.NoProbe)
             {
@@ -132,6 +125,23 @@ internal static class RdpCommand
             runCts.Cancel();
             await IgnoreAsync(runTask).ConfigureAwait(false);
         }
+    }
+
+    internal static bool CanReuseListener(UpStatus? up, string? configPath, ClientOptions opt, CliState cli)
+    {
+        // A successful probe uses this invocation's options. The running listener may
+        // have another destination, even with the same node name and local port.
+        if (up is null || !up.BelongsTo(configPath) || opt.Node is null ||
+            !up.Nodes.TryGetValue(opt.Node, out var active) || active.State != UpNodeStatus.Listening ||
+            active.Remote != opt.Remote || active.Server != opt.Server.OriginalString || active.Site != opt.Site)
+            return false;
+
+        // Never store credentials in the status file to compare overrides.
+        if (cli.User is not null || cli.Token is not null || cli.E2eToken is not null || cli.Insecure.HasValue)
+            return false;
+
+        var endpoint = TunnelClient.TcpBindEndpoint(opt.Local);
+        return endpoint.Port != 0 && active.Local == $"{endpoint.Address}:{endpoint.Port}";
     }
 
     private static Process? LaunchRdpOrPrint(string rdpAddr, bool wait)

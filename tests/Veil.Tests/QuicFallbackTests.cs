@@ -65,7 +65,7 @@ public sealed partial class ReverseRelayTests
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-        using var cert = new X509Certificate2(ephemeral.Export(X509ContentType.Pfx));
+        using var cert = X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), (string?)null);
         using var echo = new TcpEchoServer();
         var target = $"127.0.0.1:{echo.Start(ct)}";
         using var pem = new TempPem(cert, key);

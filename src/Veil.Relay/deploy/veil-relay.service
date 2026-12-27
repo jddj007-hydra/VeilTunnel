@@ -24,5 +24,5 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 
-# Edit /opt/veil/relay/appsettings.json (chmod 600, owned by veil:veil) to add/revoke
+# Edit /opt/veil/relay/appsettings.json (owner root:veil, mode 0640) to add/revoke
 # sites and users — changes hot-reload automatically without restarting this service.

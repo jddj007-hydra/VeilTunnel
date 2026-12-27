@@ -42,7 +42,11 @@ internal sealed class NativeRelayService(
             ? X509Certificate2.CreateFromPemFile(config.Certificate!, config.PrivateKey!) : null;
 
         using var windowsCert = OperatingSystem.IsWindows() && source != null
+#if NET9_0_OR_GREATER
+            ? X509CertificateLoader.LoadPkcs12(source.Export(X509ContentType.Pfx), (string?)null) : null;
+#else
             ? new X509Certificate2(source.Export(X509ContentType.Pfx)) : null;
+#endif
         var cert = windowsCert ?? source;
         var servers = new List<Task>();
         if (config.Tcp != null) servers.Add(ListenTcpAsync(config.Tcp, null, shutdown.Token));

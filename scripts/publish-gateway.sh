@@ -19,6 +19,14 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 CGO_ENABLED=0 GOARCH="$arch" GOOS=linux go build -C "$root/tools/veil-dgram" \
   -trimpath -mod=readonly -buildvcs=false -ldflags="-s -w" -o "$stage/veil-dgram" .
+# Keep operator guides and the topology template readable offline. Link to the
+# corresponding checkout for developer-only workflows, test code and lab scripts.
+revision=${GITHUB_SHA:-}
+if [[ -z $revision && -e $root/.git ]]; then
+  revision=$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || true)
+fi
+if [[ ! $revision =~ ^[[:xdigit:]]{40}$ ]]; then revision=main; fi
+source_url="https://github.com/jddj007-hydra/VeilTunnel/blob/$revision"
 for component in Agent Client; do
   role=${component,,}
   name="veilnet-$role-$rid"
@@ -40,7 +48,11 @@ for component in Agent Client; do
     done
     readelf -l "$path/bin/$app" | grep "ld-musl-$machine.so.1"
   fi
-  cp "$root/docs/operations.md" "$root/docs/multisite.md" "$root/docs/relay-transports.md" "$root/docs/veilnet.md" "$root/docs/gateways.md" "$path/"
+  cp "$root/LICENSE" "$root/deploy/multisite/topology.example.json" "$path/"
+  for doc in operations multisite relay-transports veilnet gateways reverse-relay mesh quic-direct; do
+    sed -e 's|(\.\./deploy/multisite/topology\.example\.json)|(topology.example.json)|g' \
+        -e "s|(\.\./|($source_url/|g" "$root/docs/$doc.md" > "$path/$doc.md"
+  done
   cp "$root/samples/veilnet.$role.example.json" "$path/$role.example.json"
   (cd "$path"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >SHA256SUMS)
   # Root extraction must not grant a build runner's UID control of a gateway.

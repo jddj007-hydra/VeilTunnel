@@ -2,7 +2,7 @@
 
 适用于**目标服务器位于客户内网 / NAT 后、没有公网 IP，但能出站访问外网**的场景（例如展厅现场服务器、门店/工控主机）。
 
-无需改动客户路由器、无需在公网裸开 `3389` / `22` 端口，也不与任何业务进程（如站点 WebAPI / 展厅服务端）耦合——重启或升级业务服务端时，远程桌面与 SSH 通道完全不断。
+Agent 主动出站，客户侧可以关闭公网入站的 RDP 和 SSH。将 Agent 与业务服务分开运行后，单独重启业务服务通常不会中断管理通道。主机重启、网络故障或终止 Agent 仍会断开连接。
 
 ---
 
@@ -23,17 +23,13 @@
                                                                                                 (可选)内网终端:3389
 ```
 
-### 核心特性
+### 部署前核对
 
-1. **公网零裸端口**：中转机对外仅开放 `443`（HTTPS/WSS），`3389` 与 `22` 永远只映射到运维/客户自己电脑的 `127.0.0.1`，彻底杜绝公网扫爆。
-2. **与业务进程完全隔离**：`Veil.Agent` 作为独立 Windows 服务（`VeilAgent`，开机未登录即可自启）或 Linux `systemd` 服务运行，你可以放心地通过它去停机、覆盖文件、升级和重启客户机上的业务服务端。
-3. **多租户分级赋能与即时吊销**：
-   - `Veil.Relay` 支持按 **站点（Site）** 与 **用户（User）** 分权，每个用户独立 `Token`、可访问站点列表（`AllowedSites`）、可访问端口白名单（`AllowedTargets`）、并发上限与过期时间（`ExpiresAt`）。
-   - 编辑 `Veil.Relay` 的 `appsettings.json` **自动热重载**：新增客户、禁用/过期账号或轮换密钥会**立即断开被吊销用户的活动会话**，且**不影响其他在线站点和运维连接**，无需重启中转服务。
-4. **双重白名单 + 防目标替换 + 端到端加密**：
-   - HTTP 升级请求不带任何密钥头或查询参数；所有鉴权都在临时 ECDH AES-256-GCM 信道内用绑定握手摘要的 `HMAC-SHA256` 证明完成（防重放、明文密钥永不上网）。
-   - 配对完成后，`Veil.Client` 与 `Veil.Agent` 直接端到端建立新的 P-256 ECDH + AES-256-GCM 隧道（中转机仅盲转密文帧）；如配置了可选的 `E2eToken`，即使中转机本身也无法中间人解密。
-   - `Veil.Agent` 拒绝 `*` 通配符配置，且强制校验 E2E `Open` 中的目标必须与中转授权的 `Dial.Target` 一致，防止越权切换端口。
+1. **入口与监听。** 本例由反向代理对外提供 443 端口。RDP 和 SSH 在客户端绑定回环地址。核对两侧防火墙及实际监听地址。
+2. **进程生命周期。** 将 Agent 安装为独立 Windows 服务（`VeilAgent`）或 Linux systemd 服务。重启业务前先验证管理通道。
+3. **访问范围。** 为每个用户分配独立令牌，配置允许的站点、目标、并发上限和过期时间。Relay 校验站点和用户权限，Agent 还要核对本地的 `AllowedTargets` 和请求目标。Agent 禁止 `*` 通配符。
+4. **凭据管理。** 站点和用户令牌用于中继认证。Relay 获取站点和目标信息，配对后转发加密的业务帧。若启用 `E2eToken`，只向对应 Client 和 Agent 分发。管理 API 使用单独的 `AdminToken`。
+5. **撤权验证。** Relay 重载配置时会重新检查注册和活动会话。禁用用户、轮换密钥或缩减权限后，检查各台 Relay 的重载日志、旧会话终止情况、重新连接结果及未变更站点的可用性。详见[运维指南](operations.md)。
 
 ---
 
@@ -41,17 +37,22 @@
 
 ### 2.1 公网中转机：`Veil.Relay`
 
-部署在一台有公网 IP 的轻量云主机（Linux 推荐，2C2G 即可支撑几十个展厅同时在线）：
+部署在 Client 和 Agent 都能访问的主机上。容量取决于会话数、流量和中继占比，先用实际业务负载测试。以下服务模板使用 `veil:veil`。使用有权写入新发布目录的管理员账户执行发布。安装前确认该系统账户和组存在，程序目录由管理员控制。若已有服务，先备份配置，在新目录发布并安排切换。
 
 ```bash
 # 1. 发布
 dotnet publish src/Veil.Relay/Veil.Relay.csproj -c Release -r linux-x64 --self-contained true -o /opt/veil/relay
 
-# 2. 编辑 /opt/veil/relay/appsettings.json，替换所有随机 Token（openssl rand -hex 32）
-chmod 600 /opt/veil/relay/appsettings.json
+# 2. 按授权清单替换站点、用户及管理令牌，删除未使用的示例条目
+sudoedit /opt/veil/relay/appsettings.json
+# 文件归管理员所有，只允许受信任的服务组读取
+sudo chown root:veil /opt/veil/relay/appsettings.json
+sudo chmod 0640 /opt/veil/relay/appsettings.json
+sudo -u veil test -r /opt/veil/relay/appsettings.json || exit 1
 
 # 3. 安装 systemd 服务 + Nginx 443 反代（见 src/Veil.Relay/deploy/）
 sudo cp src/Veil.Relay/deploy/veil-relay.service /etc/systemd/system/
+sudo systemctl daemon-reload
 sudo systemctl enable --now veil-relay
 ```
 
@@ -102,10 +103,10 @@ sudo systemctl enable --now veil-relay
 }
 ```
 
-巡检在线站点（不返回任何密钥）：
+从仓库根目录使用 Python 3.10+ 巡检本机授权目录。将 AdminToken 单独保存在管理员可读的 `/secure/admin.token` 中，文件权限设为 0600。此命令只适合在 Relay 本机查询回环地址。远程查询使用校验证书的 HTTPS，详见[发现与部分失败处理](operations.md#从已授权的-relay-发现站点)。
 
 ```bash
-curl -s -H "Authorization: Bearer replace-with-admin-api-secret" http://127.0.0.1:18090/admin/sites | jq
+python3 -B deploy/multisite/discover.py --source http://127.0.0.1:18090/admin/sites /secure/admin.token
 ```
 
 ---
@@ -135,11 +136,21 @@ curl -s -H "Authorization: Bearer replace-with-admin-api-secret" http://127.0.0.
 
 #### Linux 服务器
 
+下例适用于新的 Linux x64 端口转发节点。先创建独立的 `veil` 账户和组。使用有权写入新发布目录的管理员账户执行发布，保留程序的执行权限。程序和所在目录由管理员控制。需要 TUN 的网关另用[多站点单元](multisite.md)。
+
 ```bash
+dotnet publish src/Veil.Agent/Veil.Agent.csproj -c Release -r linux-x64 --self-contained true -o /opt/veil/agent
+# 启动前填写 RelayUrl、SiteId、站点令牌和获准的目标。需要时配置独立 E2eToken
+sudoedit /opt/veil/agent/appsettings.json
+sudo chown root:veil /opt/veil/agent/appsettings.json
+sudo chmod 0640 /opt/veil/agent/appsettings.json
+sudo -u veil test -r /opt/veil/agent/appsettings.json || exit 1
 sudo cp src/Veil.Agent/deploy/veil-agent.service /etc/systemd/system/
-# 编辑 /opt/veil/agent/appsettings.json 后：
+sudo systemctl daemon-reload
 sudo systemctl enable --now veil-agent
 ```
+
+确认 `journalctl -u veil-agent -n 50` 出现 `Agent online`，再到 Relay 核对站点并从 Client 访问获准目标。更新配置后再次检查文件属主与权限。
 
 ---
 
@@ -147,7 +158,10 @@ sudo systemctl enable --now veil-agent
 
 #### 给客户的一键远程桌面包（Windows）
 
-从 `artifacts/dist/client-win-x64/` 拷出 3 个文件打 zip 发给客户：
+在构建机执行 `SELF_CONTAINED=true ./scripts/publish-reverse-relay.sh` 才会包含运行时。默认发布需要客户机安装兼容的 .NET 运行时。脚本会重建输出子目录，先保留已有交付物或将 `OUT` 指向新目录。
+
+取 `artifacts/dist/client-win-x64/` 中的程序和启动脚本。将 `veil.json.example` 复制为 `veil.json`，通过受控渠道单独分发各自配置。不要把实际凭据打进通用安装包。客户机上的三个文件如下。
+
 - `veil.exe`
 - `launch-rdp.cmd`
 - `veil.json`（填入该客户的 `site`、`user`、`token`）：
@@ -168,10 +182,9 @@ sudo systemctl enable --now veil-agent
 }
 ```
 
-客户只需**双击 `launch-rdp.cmd`**（或在命令行执行 `veil rdp`）：
-1. 自动探测中转、密钥、现场服务器在线状态与本机 `3389` 是否监听（离线或权限过期会立刻给出明确报错）；
-2. 隧道就绪后自动拉起 Windows `mstsc.exe /v:127.0.0.1:13389`；
-3. 关闭远程桌面窗口后自动清理退出隧道。
+在 Windows 双击 `launch-rdp.cmd` 或运行 `veil rdp`。默认会发起一次实际探测，检查配对和 Agent 到远端目标的连接。成功后启动 `mstsc.exe`，连接到本机的 13389 端口。使用远程桌面本身的凭据登录。关闭窗口后核对隧道进程是否退出，必要时按 Ctrl+C 停止。
+
+如果 `veil up` 已在运行，`veil rdp` 会核对配置路径、节点名、本地监听地址和端口、服务入口、站点及远端目标。只有匹配的监听才会复用。`--no-probe` 只跳过连通性探测。命令行另行指定用户、令牌或证书校验选项时，客户端会尝试新建监听。若端口已被占用，用 `-l` 选择另一个空闲端口。原地改过配置或轮换令牌后，请重启对应的 `up` 进程。
 
 #### 运维多站点常驻模式
 
@@ -179,28 +192,22 @@ sudo systemctl enable --now veil-agent
 
 ```bash
 veil_c up -d         # 后台同时启动所有 enabled 节点并自动探测在线状态
-veil_c status        # 一眼查看每个客户站点是否在线、端口映射是否正常
+veil_c status        # 查看本地监听和启动探测结果。实时站点状态另查 Relay
 mstsc /v:127.0.0.1:13389
 ssh -p 2222 admin@127.0.0.1
 ```
 
-命令行免配置直连（临时应急）：
+只需临时转发一个节点时，使用预先配置的节点名。用 `tokenFile` 指向受限的用户令牌文件，避免把令牌展开到进程参数。下面的命令使用示例节点名称，按实际配置调整。
 
 ```bash
-veil client \
-  -s wss://relay.example.com/api/v1/stream \
-  --site zhihui-01 \
-  --user ops-zhang \
-  -t "$VEIL_USER_TOKEN" \
-  -l 13389 \
-  -r 127.0.0.1:3389
+veil --config "$HOME/.config/veil/config.json" zhihui-rdp
 ```
 
 ---
 
 ## 3. 协议简述（Wire Spec）
 
-1. **Phase 1 — Relay 传输握手**（所有连接统一走 `VeilRelay:Path`）：
+1. **Phase 1 — Relay 传输握手**（本节为 WSS 示例，原生传输使用独立监听地址）：
    - `Peer → Relay`: `[0x10][u16be spkiLen][P-256 SPKI]`
    - `Relay → Peer`: `[0x11][u16be spkiLen][P-256 SPKI][16B salt]`
    - 计算 `transcriptHash = SHA-256(clientHello || serverHello)`，HKDF info = `"veil-relay-v1"` 派生临时 AES-256-GCM 密钥。

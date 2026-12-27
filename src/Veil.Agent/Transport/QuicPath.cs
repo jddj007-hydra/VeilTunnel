@@ -13,9 +13,8 @@ namespace Veil.Client.Core;
 namespace Veil.Core;
 #endif
 
-// .NET 8 marks QUIC as preview. Keep the annotations local to this optional transport.
-// All calls are gated on IsSupported; no libmsquic dependency for ordinary tunnels.
-#pragma warning disable CA2252, CA1416
+// QUIC calls are gated on IsSupported. Ordinary tunnels do not require libmsquic.
+#pragma warning disable CA1416
 internal sealed class QuicPath : IAsyncDisposable
 {
     private static readonly SslApplicationProtocol Alpn = new("veil-data-1");
@@ -65,7 +64,7 @@ internal sealed class QuicPath : IAsyncDisposable
         using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5));
         // Schannel requires a key container for TLS server credentials.
         using var windowsCert = OperatingSystem.IsWindows()
-            ? new X509Certificate2(ephemeral.Export(X509ContentType.Pfx)) : null;
+            ? X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), (string?)null) : null;
         var cert = windowsCert ?? ephemeral;
         QuicListener listener;
         try
@@ -355,4 +354,4 @@ internal sealed class QuicPath : IAsyncDisposable
         }
     }
 }
-#pragma warning restore CA2252, CA1416
+#pragma warning restore CA1416

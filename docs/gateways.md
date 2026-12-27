@@ -1,6 +1,6 @@
 # VeilNet 网关部署与回滚
 
-家庭放 Client，公司放 Agent。两端和 Relay 使用同一版代码。包内自带 .NET 8 运行时和同架构的 veil-dgram，双站点 IPv4 组网不依赖 WireGuard。示例用原生 TLS 连接 Relay，直连成功后走 QUIC DATAGRAM。无需 WSS。请保留独立的管理通道和原有 WG 配置，先用不重叠的测试地址验证。
+家庭放 Client，公司放 Agent。两端和 Relay 使用同一版代码。包内自带 .NET 10 运行时和同架构的 veil-dgram，双站点 IPv4 组网不依赖 WireGuard。示例用原生 TLS 连接 Relay，直连成功后走 QUIC DATAGRAM。无需 WSS。请保留独立的管理通道和原有 WG 配置，先用不重叠的测试地址验证。
 
 ## 选择安装包
 
@@ -11,7 +11,7 @@
 | 常规 Linux（glibc） | linux-arm64 | linux-x64 |
 | OpenWrt（musl） | linux-musl-arm64 | linux-musl-x64 |
 
-没有 32 位 ARM 或 MIPS 包。也可在装有 .NET 8 SDK、Go 1.26、Bash、binutils、GNU coreutils 和 GNU tar 的 Linux 构建机上从仓库根目录构建。输出在 `artifacts/gateways`。脚本会核对 ELF 架构和 musl 解释器。包内文件和目录统一标记为 UID/GID 0:0，去掉组和其他用户的写权限。普通用户解压后文件归该用户所有，安装时仍需核对管理员归属和权限。
+没有 32 位 ARM 或 MIPS 包。也可在装有 .NET 10 SDK、Go 1.26、Bash、binutils、GNU coreutils 和 GNU tar 的 Linux 构建机上从仓库根目录构建。输出在 `artifacts/gateways`。脚本会核对 ELF 架构和 musl 解释器。包内文件和目录统一标记为 UID/GID 0:0，去掉组和其他用户的写权限。普通用户解压后文件归该用户所有，安装时仍需核对管理员归属和权限。
 
 ```sh
 bash scripts/publish-gateway.sh linux-musl-arm64
@@ -26,6 +26,8 @@ sha256sum -c "$name.tar.gz.sha256" &&
   cd "$name" &&
   sha256sum -c SHA256SUMS
 ```
+
+包内的 `gateways.md` 是部署入口。操作指南和 `topology.example.json` 可离线阅读。测试代码、工作流和实验脚本的链接指向源代码仓库。在没有 Git 提交信息的源码归档中打包时，这些链接回到 `main`。文中的 `scripts/`、`deploy/` 命令需要对应版本的完整仓库。
 
 ## 两端配置
 

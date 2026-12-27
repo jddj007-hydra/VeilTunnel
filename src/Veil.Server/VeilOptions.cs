@@ -25,7 +25,8 @@ public sealed class VeilOptions
 
     /// <summary>
     /// Allowed remote TCP targets on the server host.
-    /// Default is loopback SSH only — never open arbitrary port forwarding.
+    /// Defaults to loopback SSH when the configuration omits this key.
+    /// An explicitly empty list permits no targets.
     /// Entries are "host:port", host compared case-insensitively.
     /// </summary>
     public List<string> AllowedTargets { get; set; } = ["127.0.0.1:22", "localhost:22", "[::1]:22"];

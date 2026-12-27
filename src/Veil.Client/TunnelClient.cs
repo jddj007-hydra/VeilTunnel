@@ -54,14 +54,7 @@ internal sealed partial class TunnelClient
         if (_listener is not null)
             return (IPEndPoint)_listener.LocalEndpoint;
 
-        var (localHost, localPort) = ParseLocal(_opt.Local);
-        var listener = new TcpListener(
-            string.IsNullOrEmpty(localHost) || localHost is "0.0.0.0" or "*"
-                ? IPAddress.Any
-                : localHost is "127.0.0.1" or "localhost"
-                    ? IPAddress.Loopback
-                    : IPAddress.Parse(localHost),
-            localPort);
+        var listener = new TcpListener(TcpBindEndpoint(_opt.Local));
 
         listener.Start();
         _listener = listener;
@@ -566,6 +559,18 @@ internal sealed partial class TunnelClient
     {
         try { await t.ConfigureAwait(false); }
         catch { /* swallow */ }
+    }
+
+    internal static IPEndPoint TcpBindEndpoint(string input)
+    {
+        var (host, port) = ParseLocal(input);
+        var address = host switch
+        {
+            "" or "0.0.0.0" or "*" => IPAddress.Any,
+            "127.0.0.1" or "localhost" => IPAddress.Loopback,
+            _ => IPAddress.Parse(host)
+        };
+        return new IPEndPoint(address, port);
     }
 
     internal static (string host, int port) ParseLocal(string input)

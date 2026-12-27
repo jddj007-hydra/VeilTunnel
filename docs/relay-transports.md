@@ -69,7 +69,7 @@
 
 ## 复现验证
 
-运行 [CI](../.github/workflows/mesh.yml) 或在具备 .NET 8 和 QUIC 支持的环境执行以下命令。
+运行 [CI](../.github/workflows/mesh.yml) 或在具备 .NET 10 和 QUIC 支持的环境执行以下命令。
 
 ```sh
 VEIL_REQUIRE_QUIC=1 VEIL_BENCHMARK=/tmp/veil-bench.log dotnet test Veil.sln -c Release

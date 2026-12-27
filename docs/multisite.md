@@ -41,6 +41,8 @@ Agent 使用 RelayUrl 和 AdditionalRelays，Client 在各节点使用 server �
 
 Agent 并行注册，重试各自独立，共享 MaxSessions。每个 Client 节点先并行验证各条路径的中继认证、配对和对端路由确认。探测不打开 TUN，不转发业务。每条探测临时占用一个会话名额，Agent 和 Relay 要为业务、并发探测、直连回切预留空间。用户、站点或 Agent 的并发限额太低会导致探测失败。
 
+当前实现会等待所有候选的测量结束。单次测量的时间预算取客户端 `connectTimeout` 的秒数，并限制在 1 至 5 秒。某个备用中继接受连接后一直没有回应时，首条可用路径也可能等待这段时间。比较日志中的 `pairMs` 与实际启动耗时，再判断是否存在慢候选。不要只根据 `pairMs` 推断业务恢复时间。
+
 - 日志 pairMs 是整次配对耗时，包含建连和端到端确认。ewmaMs 采用 70% 历史值与 30% 新值。该值不代表公网 ping 或吞吐。重建时优先选择探通且近期未断开的低延迟路径。异常断开的路径降低优先级两轮。
 - 自动重连时每 30 秒测量一次。当前中继连续两轮失败且另有通过验证的候选才主动重建。明确断线会直接进入重连退避。不会因几毫秒优势频繁迁移。若原中继恢复且现有连接健康，保留现有连接。
 - direct-only 只允许直连业务，relay-only 只走中继，auto 优先打洞。即使已直连，授权仍依赖中继。中继失效后要在可用节点重新授权，默认会重建 TUN 和路由，可[设置短时保留](operations.md#切换与性能)。现有 TCP 仍可能断开。
@@ -70,7 +72,7 @@ ip -4 route show
 
 ## 长稳验收
 
-Mesh Linux 的 multisite 作业默认持续负载 300 秒，手工触发时可选择 1 至 14400 秒。也可在一次性 Ubuntu 24.04 测试机上用 .NET 8 SDK、Go 1.26、Python 3、OpenSSL、iproute2、ping、curl 和可用 TUN 运行。对照测试还需要 wireguard-tools 和内核 WireGuard 支持。脚本以 root 创建临时网络命名空间，限在已审查代码的隔离机器使用。
+Mesh Linux 的 multisite 作业默认持续负载 300 秒，手工触发时可选择 1 至 14400 秒。也可在一次性 Ubuntu 24.04 测试机上用 .NET 10 SDK、Go 1.26、Python 3、OpenSSL、iproute2、ping、curl 和可用 TUN 运行。对照测试还需要 wireguard-tools 和内核 WireGuard 支持。脚本以 root 创建临时网络命名空间，限在已审查代码的隔离机器使用。
 
 ```sh
 out=$(mktemp -d)

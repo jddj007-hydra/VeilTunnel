@@ -236,6 +236,11 @@ internal sealed class UpStatus
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public Dictionary<string, UpNodeStatus> Nodes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // ConfigStore.Load records absolute paths. A node name alone is only unique per file.
+    internal bool BelongsTo(string? path) =>
+        !string.IsNullOrEmpty(path) && string.Equals(Config, path, OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }
 
 internal sealed class UpNodeStatus

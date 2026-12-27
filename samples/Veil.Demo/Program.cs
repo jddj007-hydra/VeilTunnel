@@ -23,7 +23,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 
     // Trust local reverse proxy (nginx on same host). Clear defaults then allow loopback.
     // If nginx is on another machine, add: options.KnownProxies.Add(IPAddress.Parse("x.x.x.x"));
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
     options.KnownProxies.Add(IPAddress.Loopback);
     options.KnownProxies.Add(IPAddress.IPv6Loopback);

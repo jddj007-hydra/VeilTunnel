@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
@@ -40,6 +40,17 @@ jobs:
           sudo bash scripts/gateway-lab.sh "$RUNNER_TEMP/packages" linux-${{ matrix.arch }} "$(command -v dotnet)" "$RUNNER_TEMP/relay"
       - name: Build OpenWrt musl endpoints
         run: bash scripts/publish-gateway.sh linux-musl-${{ matrix.arch }} "$RUNNER_TEMP/packages"
+      - name: Check documentation in the checkout and unpacked gateways
+        run: |
+          python3 -m venv "$RUNNER_TEMP/doc-check"
+          py="$RUNNER_TEMP/doc-check/bin/python"
+          "$py" -m pip install --only-binary=:all: --require-hashes -r scripts/requirements-docs.txt
+          "$py" -B scripts/check-docs.py
+          for archive in "$RUNNER_TEMP"/packages/veilnet-*.tar.gz; do
+            dir=$(mktemp -d)
+            tar -xzf "$archive" -C "$dir"
+            "$py" -B scripts/check-docs.py --package "$dir/$(basename "$archive" .tar.gz)"
+          done
       - name: Exercise OpenWrt rootfs on the native runner
         run: |
           sudo unshare --mount --propagation private bash scripts/openwrt-lab.sh "$RUNNER_TEMP/packages" "${{ matrix.arch }}" "$(command -v dotnet)" "$RUNNER_TEMP/relay"

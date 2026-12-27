@@ -27,10 +27,13 @@ internal static class StatusCommand
             return 2;
         }
 
-        var up = UpStatusStore.TryLoadLive();
+        var live = UpStatusStore.TryLoadLive();
+        var up = live?.BelongsTo(cfg.Path) == true ? live : null;
+        if (live is not null && up is null)
+            Console.Error.WriteLine("warning: veil up uses another configuration. Its node state is excluded.");
         // A live `veil up` whose status file is missing / unreadable (very early startup, or
         // the file was removed). Its listeners are ours, not "another process".
-        var upPidOnly = up is null &&
+        var upPidOnly = live is null &&
                         ServiceManager.TryReadAlivePid(ServiceManager.PidPath(UpRunner.Key), out var upPid)
             ? upPid
             : (int?)null;

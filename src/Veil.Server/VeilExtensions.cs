@@ -28,7 +28,9 @@ public static class VeilExtensions
     }
 
     /// <summary>
-    /// Bind options from configuration section (default: "Veil").
+    /// Bind options from the configuration section (default: "Veil").
+    /// An explicit AllowedTargets list replaces the built-in targets. Multiple
+    /// providers are merged by IConfiguration before options are bound.
     /// </summary>
     public static IServiceCollection AddVeil(
         this IServiceCollection services,
@@ -36,7 +38,18 @@ public static class VeilExtensions
         string sectionName = VeilOptions.SectionName)
     {
         services.AddSingleton<VeilSessionGate>();
-        services.Configure<VeilOptions>(configuration.GetSection(sectionName));
+        var section = configuration.GetSection(sectionName);
+        services.AddOptions<VeilOptions>()
+            .Configure(options =>
+            {
+                // The binder appends to an initialized List<T>. Keep the built-in
+                // targets only if the operator omitted the key entirely. Check
+                // children on each reload so that an explicit [] also takes effect.
+                if (section.GetChildren().Any(child => child.Key.Equals(
+                        nameof(VeilOptions.AllowedTargets), StringComparison.OrdinalIgnoreCase)))
+                    options.AllowedTargets.Clear();
+            })
+            .Bind(section);
         return services;
     }
 

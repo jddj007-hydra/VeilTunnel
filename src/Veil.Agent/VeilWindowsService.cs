@@ -6,8 +6,7 @@ namespace Veil.Agent;
 
 /// <summary>
 /// Lightweight Windows Service Control Manager (SCM) adapter for Generic Host.
-/// Keeps Veil.Agent on net8.0 with minimal dependencies while supporting native
-/// boot-time Windows Service startup, stop, and OS shutdown notifications.
+/// Handles boot-time startup, service stops and OS shutdown notifications.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class VeilWindowsService : ServiceBase

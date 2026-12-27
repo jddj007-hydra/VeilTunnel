@@ -1,24 +1,17 @@
-# Veil 多节点 CLI 方案（`veil up`）
+# 用 `veil up` 管理多个节点
 
-| 项 | 内容 |
-|----|------|
-| 状态 | 已实现（2026-09-07） |
-| 范围 | 客户端 CLI：`up` / `down` / `status`、`enabled` 字段、启动探测 |
-| 代码 | `src/Veil.Client/UpRunner.cs`、`StatusCommand.cs`、`TunnelClient.ProbeAsync`、`ServiceManager`、`scripts/veil_c*` |
-| 不改 | `src/Veil.Server/`、隧道协议、Sidecar / Edge / Demo |
-| 取代 | `docs/desktop-client.md`（Windows 托盘方案，已搁置） |
+一个客户端进程可同时运行配置文件中的多个节点。先用 `veil list` 检查节点名，再用 `veil up` 前台运行。另开终端执行 `veil status --json` 查看每个节点的状态。完成检查后回到前台按 Ctrl+C 停止。
 
-## 1. 目标
+本文的 `listening` 和启动探测主要描述普通端口转发。VeilNet 节点在进入重连循环前也会被记为 `listening`，即使 Relay 尚未连通。请按[网关排查步骤](operations.md#查看一台网关)核对设备、授权和业务。
 
-一条命令，按配置文件把该连的节点都连上；不需要 GUI。
+## 1. 选择节点
 
-原痛点（来自桌面方案 1.1 节）与对应解法：
-
-| 痛点 | 解法 |
-|------|------|
-| 一个进程只跑一个节点，多开要多次 `veil start <name> -d` | `veil up`：一个进程跑所有 `enabled` 节点 |
-| 没有增删改命令，节点只能手改 JSON | 不做。单人使用手改 JSON 够用；`list` / `status` 会把缺 Token、端口冲突等问题指出来 |
-| Windows 没有托盘 / 列表开关 | 不做。按需开关用 `veil up home office` 点名启动或改 `enabled` |
+| 需求 | 操作 |
+| --- | --- |
+| 启动所有启用的节点 | `veil up` |
+| 临时只连接两个节点 | `veil up home office`，将名称换成已配置的节点名 |
+| 保留下次启动时的选择 | 修改配置中的 `enabled`，重启后生效 |
+| 后台运行并查看结果 | `veil up -d`，再用 `veil status` 检查。用 `veil down` 停止 |
 
 ## 2. 命令
 
@@ -31,17 +24,24 @@ veil service install up                登录时自动 veil up（systemd veil-up
 
 - 点名启动时忽略 `enabled`，显式优先。
 - `up` 已在跑时再 `up` → 报错并给出 PID，退出码 2。
-- `status <name>` 退出码：0 运行中（含 `starting`），3 未运行，2 节点不存在；不带名字总是 0。
+- 能正常读取配置时，`status <name>` 返回 0 表示本地状态为 `starting`、`listening` 或 `running`，返回 3 表示未运行，返回 2 表示未知节点。不带名字只要成功列出节点就返回 0。
 - `veil start <name>` / `veil_c <name>` / `-d` 单节点行为不变。
 - `up` 接受对所有节点一致的隧道参数：`-k`、`--connect-timeout`、`--reconnect-delay`、`--reconnect` / `--no-reconnect`、`--buffer`，`-d` 时原样传给子进程。`--server` / `--token` / `--local` / `--remote` / `--node` 只对单节点有意义，`up` 直接拒绝（退出码 2），避免被静默忽略；点名请用位置参数 `veil up home`。
 
 ## 3. 配置
 
-只加一个字段：
+本例让 `office` 默认停用。使用前替换服务器地址并配置 `VEIL_TOKEN_OFFICE`。显式运行 `veil up office` 可以单独启动它。
 
 ```json
-"nodes": {
-  "office": { "server": "...", "token": "...", "local": 2223, "enabled": false }
+{
+  "nodes": {
+    "office": {
+      "server": "wss://office.example.com/api/v1/stream",
+      "token": "${VEIL_TOKEN_OFFICE}",
+      "local": 2223,
+      "enabled": false
+    }
+  }
 }
 ```
 
@@ -67,8 +67,10 @@ veil service install up                登录时自动 veil up（systemd veil-up
 |----------|------|
 | `probe ok` | 服务器可达、Token 正确、服务器能连到 `remote` |
 | `server rejected session (check token)` | 服务端用 PolicyViolation/`auth` 关闭 → Token 不匹配 |
-| `websocket connect failed: …` | 地址、端口、TLS 等 |
+| `transport connect failed: …` | 地址、端口、TLS 等 |
 | `server rejected tunnel: status=N …` | `remote` 不在白名单或连不上 |
+
+`probe ok` 仅记录启动当时的结果。排查时请核对 `up` 使用的配置和状态文件的更新时间。读取到有效的状态文件时，`status` 会排除其他配置路径下的 `up` 节点。修改同一路径的文件后仍须重启对应进程。
 
 探测失败**不撤监听**：每条真实连接仍会按 `reconnect` 设置重试。服务端看到的只是一次立即关闭的会话。`--no-probe` 关闭探测。
 
@@ -85,7 +87,21 @@ veil service install up                登录时自动 veil up（systemd veil-up
 
 状态文件的写入都在同一把锁里完成（改节点行 + 序列化 + 原子替换），探测协程和 accept 循环并发写同一节点时不会写出半更新的行；探测成功只在节点仍为 `listening` 时清 `error`，不会盖掉 accept 循环记下的 `listener stopped` 原因。
 
-`status` 判定顺序：`up` 存活且状态文件含该节点 → 用状态文件（`pending` 显示为 `starting`）；`veil-up.pid` 存活但状态文件缺失且本地端口在监听 → `listening`（via up，probe `unknown`）；否则 `veil-{name}.pid` 存活 → `running`；否则本地端口被别的进程占 → `port-busy`；否则 `stopped`。PID 存活判定同时校验进程名是 `veil` / `veil_c`；进程名为 `dotnet` 时还要求 argv 里有某个参数的文件名正好是 `veil.dll` / `Veil.Client.dll`（Linux 读 `/proc/<pid>/cmdline`，macOS 用 `ps -o args=`，Windows 取不到就按"不是 veil"处理），`dotnet build …/Veil.Client.csproj` 这类复用了 PID 的进程不会被当成在线。`status` **不会**向隧道端口发连接（那会在服务端真的开一条会话），端口占用用 `IPGlobalProperties.GetActiveTcpListeners()` 查。
+查询 `status` 时，客户端按下列顺序判断节点状态。
+
+| 运行现场 | 查询结果 |
+| --- | --- |
+| 有活动的 `up` 快照，配置绝对路径和节点名都匹配 | 采用快照，`pending` 显示为 `starting` |
+| 只有存活的 `veil-up.pid`，快照缺失或暂时不可读，本地端口正在监听 | `listening`，`via=up`，`probe=unknown`。此时无法从快照核对配置 |
+| 有存活的单节点守护进程 | `running` |
+| 本地端口已占用 | `port-busy` |
+| 以上条件均不满足 | `stopped` |
+
+如果 `up` 正在使用另一份配置，`status` 会向标准错误输出提示，忽略该快照，不会退回到只看 `veil-up.pid` 的判断。标准输出仍可按 `--json` 解析。旧的单节点 PID 文件只按名称索引，排查时需另外核对启动参数。
+
+客户端会检查 PID 对应的进程名是否为 `veil` 或 `veil_c`。若进程名为 `dotnet`，还要在参数中找到文件名为 `veil.dll` 或 `Veil.Client.dll` 的项。Linux 使用 `/proc/<pid>/cmdline`，macOS 使用 `ps -o args=`。Windows 无法获取这些参数时，不认定该 `dotnet` 进程为 Veil 客户端。
+
+`status` 使用 `IPGlobalProperties.GetActiveTcpListeners()` 检查本地端口，不会通过连接隧道来测试业务。需要确认业务时，再访问获准的测试服务。
 
 ## 6. 守护与服务
 
@@ -104,7 +120,7 @@ veil service install up                登录时自动 veil up（systemd veil-up
 - 托盘 / GUI：若将来要做，直接在 `up -d` + `status --json` 之上加薄壳，不要再把隧道塞进 GUI 进程。
 - DPAPI / 凭据保管箱存 Token：与现状一致，暂不做。
 
-## 8. 验收（已在本机 Sidecar 上跑过）
+## 8. 用 Sidecar 验收
 
 1. 六节点配置（正常 / 错 Token / 端口占用 / disabled / tokenFile 缺失 / 服务器不通）`up -d` → 3 listening、2 failed、1 跳过；`status` 逐条给出原因。
 2. 正常节点 `probe ok`，`curl` 经本地端口打到服务器 `/health` 成功。
