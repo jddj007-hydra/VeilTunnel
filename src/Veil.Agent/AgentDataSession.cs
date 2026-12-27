@@ -47,14 +47,15 @@ internal sealed class AgentDataSession
             return;
         }
 
-        using var ws = CreateWebSocket(_options);
+        await using var owner = new OutboundLink(_options.Insecure);
+        IFrameLink ws;
         try
         {
             // 1) Connect outbound data WS to Relay
             using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 connectCts.CancelAfter(_options.ConnectTimeout);
-                await ws.ConnectAsync(_relayUri, connectCts.Token).ConfigureAwait(false);
+                ws = await owner.ConnectAsync(_relayUri, connectCts.Token).ConfigureAwait(false);
             }
 
             // 2) Relay transport handshake + AgentAttach
@@ -62,13 +63,13 @@ internal sealed class AgentDataSession
             {
                 attachCts.CancelAfter(_options.ConnectTimeout);
                 var relayCrypto = await VeilCrypto.ClientHandshakeAsync(
-                    (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
-                    (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                    (buf, c) => FrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                    (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                     token: string.Empty,
                     hkdfInfo: VeilCrypto.RelayHkdfInfo,
                     attachCts.Token).ConfigureAwait(false);
 
-                using var relayChannel = new SealedWsChannel(ws, relayCrypto, maxPlaintextBytes: 16 * 1024);
+                using var relayChannel = new SealedChannel(ws, relayCrypto, maxPlaintextBytes: 16 * 1024);
                 var proof = RelayProtocol.ComputeAttachProof(attachKey, sid, relayChannel.TranscriptHash);
                 var attachFrame = RelayProtocol.EncodeJsonFrame(
                     RelayProtocol.MsgAgentAttach,
@@ -102,8 +103,8 @@ internal sealed class AgentDataSession
             {
                 hsCts.CancelAfter(_options.ConnectTimeout);
                 e2eCrypto = await VeilCrypto.ServerHandshakeAsync(
-                    (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
-                    (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                    (buf, c) => FrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                    (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                     token: _options.E2eToken ?? string.Empty,
                     hkdfInfo: VeilCrypto.DirectHkdfInfo,
                     hsCts.Token).ConfigureAwait(false);
@@ -143,8 +144,11 @@ internal sealed class AgentDataSession
                 }
 
                 // Security guard: E2E target must match the Relay-authorized dial target AND local allowlist.
-                if (!TargetMatcher.NormalizedEquals(requested, _dial.Target) ||
-                    !TargetMatcher.IsAllowed(host, port, _options.AllowedTargets ?? AgentOptions.DefaultAllowedTargets, allowWildcardStar: false))
+                bool datagram = TargetMatcher.IsUdp(requested);
+                bool matches = datagram
+                    ? !string.IsNullOrWhiteSpace(_options.E2eToken) && requested.Equals(_dial.Target, StringComparison.OrdinalIgnoreCase)
+                    : !TargetMatcher.IsUdp(_dial.Target) && TargetMatcher.NormalizedEquals(requested, _dial.Target);
+                if (!matches || !TargetMatcher.IsAllowed(requested, _options.EffectiveAllowedTargets, allowWildcardStar: false))
                 {
                     _logger.LogWarning(
                         "[{Sid}] rejected target {Requested} (dial={Dial}, user={User})",
@@ -156,9 +160,15 @@ internal sealed class AgentDataSession
 
                 // Negotiate only inside the authorized E2E session. Exactly one target dial follows.
                 await using var path = new QuicPath();
-                if (open.Quic == 1 && QuicPath.CanAttempt(_options.QuicListenAddress,
-                    _options.E2eToken, _relayUri, _options.Insecure))
-                    await path.OfferAsync(_options.QuicListenAddress!, ws, e2eCrypto, sessionCts.Token);
+                var address = open.Quic switch
+                {
+                    3 when _options.QuicIpv6 => DirectIpv6.Local(),
+                    1 when open.Candidate != null && _options.QuicListenAddresses.Contains(open.Candidate) => open.Candidate,
+                    1 => _options.QuicListenAddress,
+                    _ => null
+                };
+                if (QuicPath.CanAttempt(address, _options.E2eToken, _relayUri, _options.Insecure))
+                    await path.OfferAsync(address!, ws, e2eCrypto, sessionCts.Token);
                 else if (open.Quic == 2 && open.UdpEndpoint != null &&
                     IPEndPoint.TryParse(open.UdpEndpoint, out var peer) &&
                     StunBinding.Server(_options.QuicStun) is { } stun &&
@@ -168,6 +178,35 @@ internal sealed class AgentDataSession
                 {
                     await path.OfferAsync(IPAddress.Loopback.ToString(), ws, e2eCrypto, sessionCts.Token, peer);
                     if (path.Data == null) await path.DisposeAsync();
+                }
+
+                if (plainBuf[0] == RelayProtocol.MsgProbeDirect)
+                {
+                    await SendSealedStatusAsync(ws, e2eCrypto, path.Data == null
+                        ? RelayProtocol.StatusOffline : RelayProtocol.StatusOk, "probe", sessionCts.Token);
+                    return; // A connectivity check must never open the requested service.
+                }
+
+                // Strict Open uses a distinct opcode so an older Agent rejects it
+                // before dialing a target or forwarding application bytes.
+                if (plainBuf[0] == RelayProtocol.MsgRequireDirect && path.Data == null)
+                {
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOffline, "direct unavailable", ct);
+                    return;
+                }
+
+                if (datagram)
+                {
+                    if (!TargetMatcher.TryUdp(requested, out var endpoint)) return;
+                    using var udp = new UdpClient(endpoint.AddressFamily);
+                    udp.Connect(endpoint);
+                    await SendSealedStatusAsync(ws, e2eCrypto, RelayProtocol.StatusOk, "udp", sessionCts.Token);
+                    // The pump resets the shorter of the configured and UDP idle timers on traffic.
+                    sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
+                    await DatagramPump.RunAsync(ws, path, e2eCrypto,
+                        async stop => (await udp.ReceiveAsync(stop)).Buffer,
+                        (payload, stop) => udp.SendAsync(payload, stop), sessionCts.Token, _options.IdleTimeout);
+                    return;
                 }
 
                 // 5) Dial local / LAN TCP target
@@ -203,8 +242,8 @@ internal sealed class AgentDataSession
                 var data = path.Data ?? ws;
                 var watch = path.Data == null ? Task.CompletedTask : QuicPath.WatchAsync(ws, sessionCts);
                 if (path.Data != null) _logger.LogInformation("[{Sid}] QUIC direct active", sid);
-                var wsToTcp = RelayWsToTcpAsync(data, netStream, e2eCrypto, sealedBuf, plainBuf, sessionCts);
-                var tcpToWs = RelayTcpToWsAsync(netStream, data, e2eCrypto, sessionCts);
+                var wsToTcp = RelayFramesToTcpAsync(data, netStream, e2eCrypto, sealedBuf, plainBuf, sessionCts);
+                var tcpToWs = RelayTcpToFramesAsync(netStream, data, e2eCrypto, sessionCts);
 
                 await Task.WhenAny(wsToTcp, tcpToWs).ConfigureAwait(false);
                 sessionCts.Cancel();
@@ -219,20 +258,20 @@ internal sealed class AgentDataSession
         {
             _logger.LogWarning(ex, "[{Sid}] E2E crypto error (check e2eToken)", sid);
         }
-        catch (Exception ex) when (ex is WebSocketException or IOException or InvalidOperationException or System.Security.Authentication.AuthenticationException)
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or WebSocketException or System.Security.Authentication.AuthenticationException or IOException or InvalidOperationException)
         {
             _logger.LogDebug(ex, "[{Sid}] data session ended", sid);
         }
         finally
         {
             CryptographicOperations.ZeroMemory(attachKey);
-            await WsFrameIo.SafeCloseAsync(ws, WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None)
+            await FrameIo.SafeCloseAsync(owner.Link, LinkClose.NormalClosure, "done", CancellationToken.None)
                 .ConfigureAwait(false);
         }
     }
 
-    private async Task RelayWsToTcpAsync(
-        WebSocket ws,
+    private async Task RelayFramesToTcpAsync(
+        IFrameLink ws,
         NetworkStream tcp,
         VeilCrypto crypto,
         byte[] sealedBuf,
@@ -242,7 +281,7 @@ internal sealed class AgentDataSession
         var ct = sessionCts.Token;
         try
         {
-            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            while (!ct.IsCancellationRequested && ws.IsOpen)
             {
                 var plainLen = await ReceiveSealedAsync(ws, crypto, sealedBuf, plainBuf, ct).ConfigureAwait(false);
                 TouchIdle(sessionCts);
@@ -262,9 +301,9 @@ internal sealed class AgentDataSession
         }
     }
 
-    private async Task RelayTcpToWsAsync(
+    private async Task RelayTcpToFramesAsync(
         NetworkStream tcp,
-        WebSocket ws,
+        IFrameLink ws,
         VeilCrypto crypto,
         CancellationTokenSource sessionCts)
     {
@@ -273,15 +312,20 @@ internal sealed class AgentDataSession
         var buffer = new byte[bufSize];
         try
         {
-            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            while (!ct.IsCancellationRequested && ws.IsOpen)
             {
                 var read = await tcp.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
                 if (read == 0)
+                {
+                    // Flush in order before canceling the opposite receive. Canceling
+                    // a WebSocket read first may reset the peer with bytes in flight.
+                    await FrameIo.SafeCloseAsync(ws, LinkClose.NormalClosure, "eof", ct);
                     break;
+                }
 
                 TouchIdle(sessionCts);
                 var sealedFrame = crypto.Seal(buffer.AsSpan(0, read));
-                await ws.SendAsync(sealedFrame, WebSocketMessageType.Binary, endOfMessage: true, ct)
+                await ws.SendAsync(sealedFrame, endOfMessage: true, ct)
                     .ConfigureAwait(false);
             }
         }
@@ -300,47 +344,37 @@ internal sealed class AgentDataSession
         catch (ObjectDisposedException) { }
     }
 
-    internal static ClientWebSocket CreateWebSocket(AgentOptions options)
-    {
-        var ws = new ClientWebSocket();
-        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
-        ws.Options.SetRequestHeader("User-Agent", "Mozilla/5.0");
-        if (options.Insecure)
-            ws.Options.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
-        return ws;
-    }
-
     private static async Task<int> ReceiveSealedAsync(
-        WebSocket ws,
+        IFrameLink ws,
         VeilCrypto crypto,
         byte[] sealedBuf,
         byte[] plainDst,
         CancellationToken ct)
     {
-        var result = await WsFrameIo.ReceiveFullMessageAsync(ws, sealedBuf, ct).ConfigureAwait(false);
-        if (result.MessageType == WebSocketMessageType.Close)
+        var result = await FrameIo.ReceiveFullMessageAsync(ws, sealedBuf, ct).ConfigureAwait(false);
+        if (result.Closed)
             return -1;
-        if (result.MessageType != WebSocketMessageType.Binary || result.Count == 0)
+        if (result.Count == 0)
             return 0;
 
         return crypto.Open(sealedBuf.AsSpan(0, result.Count), plainDst);
     }
 
     private static async Task SendSealedStatusAsync(
-        WebSocket ws,
+        IFrameLink ws,
         VeilCrypto crypto,
         byte status,
         string msg,
         CancellationToken ct)
     {
-        if (ws.State != WebSocketState.Open)
+        if (!ws.IsOpen)
             return;
         try
         {
             using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             sendCts.CancelAfter(TimeSpan.FromSeconds(5));
             var frame = crypto.Seal(RelayProtocol.EncodeStatus(status, msg));
-            await ws.SendAsync(frame, WebSocketMessageType.Binary, endOfMessage: true, sendCts.Token)
+            await ws.SendAsync(frame, endOfMessage: true, sendCts.Token)
                 .ConfigureAwait(false);
         }
         catch { /* ignore */ }

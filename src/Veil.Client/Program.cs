@@ -229,7 +229,7 @@ internal static class App
     {
         Console.WriteLine(
 """
-Veil — lightweight WebSocket TCP tunnel client
+Veil — TCP and UDP tunnel client
 
 Config mode (recommended):
   veil_c up                   start every enabled node in one process (foreground)
@@ -260,7 +260,7 @@ Flag mode (no config):
 Options:
   --config, -c PATH         Config file (else VEIL_CONFIG, ./veil.json, ~/.config/veil/config.json)
   --node, -n NAME           Node name from config
-  --server, -s URL          WebSocket endpoint (ws:// or wss://)
+  --server, -s URL          ws:// or wss:// URL, or tcp://, tls://, quic://host:port with --site
   --site ID                 Relay target site ID (enables Mode D Reverse Relay)
   --user, -u NAME           Relay user principal name (Mode D, optional)
   --token, -t VALUE         Shared secret (never on HTTP — E2E KDF or Relay HMAC proof)

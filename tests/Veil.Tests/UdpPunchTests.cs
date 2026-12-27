@@ -8,6 +8,28 @@ namespace Veil.Tests;
 public class UdpPunchTests
 {
     [Theory]
+    [InlineData(false, "same")]
+    [InlineData(true, "different")]
+    public async Task ComparingMappingsNeverReplacesTheFirstObservation(bool changePort, string expected)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = timeout.Token;
+        using var primary = StunTests.Local();
+        using var secondary = StunTests.Local();
+        var server = (IPEndPoint)primary.Client.LocalEndPoint!;
+        var first = StunTests.ReflectAsync(primary, ct);
+        using var client = await UdpPunch.CreateAsync(server, true, ct);
+        await first;
+        Assert.NotNull(client);
+        var original = client.Mapped;
+        Assert.Equal("unknown", await client.CompareAsync(server, ct));
+        var second = StunTests.ReflectAsync(secondary, ct, changePort);
+        Assert.Equal(expected, await client.CompareAsync((IPEndPoint)secondary.Client.LocalEndPoint!, ct));
+        await second;
+        Assert.Equal(original, client.Mapped);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ProbeRequiresMatchingSessionAndPreservesMapping(bool sameTicket)

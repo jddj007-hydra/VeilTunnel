@@ -8,6 +8,8 @@
 
 ## 1. 架构总览
 
+本页以 WSS 部署为例。需要原生 TLS、TCP、QUIC、混合接入或 UDP 转发时，请参阅[传输配置](relay-transports.md)。
+
 ```text
 [你 / 运维 / 客户电脑]                 [公网中转 Veil.Relay]                  [客户内网服务器（无公网 IP）]
                                         仅对外开放 :443 (wss)

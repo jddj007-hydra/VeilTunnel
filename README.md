@@ -1,6 +1,6 @@
 # Veil
 
-> [形态 D 可选 QUIC 直连](docs/quic-direct.md)支持独立 UDP 打洞，无需 WireGuard 或预设对端公网地址。保留 WSS 配对、授权和回退。仅两端显式配置时尝试直连。
+> [形态 D 可选 QUIC 直连](docs/quic-direct.md)支持独立 UDP 打洞，无需 WireGuard 或预设对端公网地址。由 [Relay](docs/relay-transports.md) 负责配对、授权与回退。两端可分别选用 WSS、WS、原生 TLS、TCP 或 QUIC。仅两端显式配置时尝试直连。
 
 > 实验功能：[Linux WireGuard 直连与中继回退](docs/mesh.md)。默认关闭，保留原有 A–D 模式。
 
@@ -44,7 +44,7 @@ B:  Client ──WS──► Veil.Sidecar:port ──TCP──► sshd
     Browser ─────► nginx ──► WebAPI          （互不干扰）
 C:  Client ──WS──► Edge ──TCP──► sshd
     Browser ─────► Edge ──► nginx ──► WebAPI
-D:  Client/mstsc ──WSS──► Veil.Relay(:443) ◄──WSS出站── Veil.Agent(独立服务) ──TCP──► 127.0.0.1:3389 / 22
+D（WSS 示例）:  Client/mstsc ──WSS──► Veil.Relay(:443) ◄──WSS出站── Veil.Agent(独立服务) ──TCP──► 127.0.0.1:3389 / 22
 ```
 
 ---
@@ -513,7 +513,7 @@ veil client \
 |------|------|
 | `--config, -c` | 指定配置文件 |
 | `--node, -n` | 配置里的节点名 |
-| `--server, -s` | `ws://` 或 `wss://` 完整 URL |
+| `--server, -s` | `ws://` 或 `wss://` 完整 URL。指定站点时还可使用 `tls://`、`tcp://`、`quic://` 加主机与端口 |
 | `--token, -t` | 共享密钥（**只进 E2E KDF，永不进 HTTP**） |
 | `--local, -l` | 本地监听，`2222` / `127.0.0.1:2222` / `0.0.0.0:2222` |
 | `--remote, -r` | 服务器本机目标（须在白名单内） |

@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
-using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -270,17 +269,17 @@ public sealed partial class ReverseRelayTests
             await WaitUntilAsync(() => relay.Registry.OnlineAgentCount == 1, cts.Token);
 
             // Craft a malicious client: requests allowed RDP on Relay, then asks for SSH inside E2E Open!
-            using var ws = new ClientWebSocket();
-            await ws.ConnectAsync(relayWsUri, cts.Token);
+            await using var owner = new OutboundLink(false);
+            var ws = await owner.ConnectAsync(relayWsUri, cts.Token);
 
             var relayCrypto = await VeilCrypto.ClientHandshakeAsync(
-                (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
-                (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                (buf, c) => FrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                 string.Empty,
                 VeilCrypto.RelayHkdfInfo,
                 cts.Token);
 
-            using (var ch = new SealedWsChannel(ws, relayCrypto))
+            using (var ch = new SealedChannel(ws, relayCrypto))
             {
                 var rdpTarget = $"127.0.0.1:{rdpPort}";
                 var proof = RelayProtocol.ComputeClientProof("cust-tok", "customer", "site-01", rdpTarget, ch.TranscriptHash);
@@ -301,19 +300,19 @@ public sealed partial class ReverseRelayTests
 
             // Now paired with Agent — try swapping target to sshPort in E2E Open!
             using var e2e = await VeilCrypto.ClientHandshakeAsync(
-                (buf, c) => WsFrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
-                (mem, c) => ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                (buf, c) => FrameIo.ReceiveBinaryMessageAsync(ws, buf, c),
+                (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                 string.Empty,
                 VeilCrypto.DirectHkdfInfo,
                 cts.Token);
 
             var evilOpen = e2e.Seal(RelayProtocol.EncodeOpen($"127.0.0.1:{sshPort}"));
-            await ws.SendAsync(evilOpen, WebSocketMessageType.Binary, true, cts.Token);
+            await ws.SendAsync(evilOpen, true, cts.Token);
 
             var sealedBuf = new byte[4096];
             var plainBuf = new byte[4096];
-            var res = await WsFrameIo.ReceiveFullMessageAsync(ws, sealedBuf, cts.Token);
-            Assert.Equal(WebSocketMessageType.Binary, res.MessageType);
+            var res = await FrameIo.ReceiveFullMessageAsync(ws, sealedBuf, cts.Token);
+            Assert.False(res.Closed);
             var ptLen = e2e.Open(sealedBuf.AsSpan(0, res.Count), plainBuf);
             Assert.True(RelayProtocol.TryDecodeStatus(plainBuf.AsSpan(0, ptLen), out var agentStatus, out var agentMsg));
             Assert.Equal(RelayProtocol.StatusForbidden, agentStatus);

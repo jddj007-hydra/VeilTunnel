@@ -90,8 +90,13 @@ internal sealed class NodeConfig
     /// <summary>Optional file holding the E2E token; read lazily.</summary>
     public string? E2eTokenFile { get; init; }
 
+    public string? ConnectionMode { get; init; }
+    public bool QuicIpv6 { get; init; }
+    public int ProbeIntervalSeconds { get; init; }
+    public string[] QuicAddresses { get; init; } = [];
     public string? QuicAddress { get; init; }
     public string? QuicStun { get; init; }
+    public string? QuicStunCompare { get; init; }
     public string? Local { get; init; }
     public string? Remote { get; init; }
     public bool? Reconnect { get; init; }
@@ -312,9 +317,9 @@ internal static class ConfigStore
             throw new ArgumentException("--token is required (or set nodes.<name>.token / tokenFile in config)");
 
         if (!Uri.TryCreate(server, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != "ws" && uri.Scheme != "wss"))
+            (uri.Scheme is not ("ws" or "wss") && (string.IsNullOrWhiteSpace(site) || !Core.RelayPolicy.IsNative(uri))))
         {
-            throw new ArgumentException("--server must be a ws:// or wss:// URL");
+            throw new ArgumentException("--server requires ws/wss, or tcp/tls/quic with a relay site");
         }
 
         return new ClientOptions
@@ -323,8 +328,13 @@ internal static class ConfigStore
             Site = site,
             User = user,
             Token = token,
+            Mode = RoutePlanner.Parse(node?.ConnectionMode),
+            QuicIpv6 = node?.QuicIpv6 ?? false,
+            QuicAddresses = node?.QuicAddresses ?? [],
+            ProbeIntervalSeconds = node?.ProbeIntervalSeconds ?? 0,
             QuicAddress = node?.QuicAddress,
             QuicStun = node?.QuicStun,
+            QuicStunCompare = node?.QuicStunCompare,
             E2eToken = e2eToken,
             Local = local,
             Remote = remote,
@@ -412,8 +422,14 @@ internal static class ConfigStore
             User = user ?? fallback?.User,
             Token = ownToken ? token : fallback?.Token,
             TokenFile = ownToken ? tokenFile : fallback?.TokenFile,
+            ConnectionMode = ReadString(obj, "connectionMode") ?? fallback?.ConnectionMode,
+            QuicIpv6 = ReadBool(obj, "quicIpv6") == true,
+            QuicAddresses = obj.TryGetProperty("quicAddresses", out var candidates)
+                ? candidates.Deserialize<string[]>() ?? [] : [],
+            ProbeIntervalSeconds = ReadInt(obj, "probeIntervalSeconds") ?? 0,
             QuicAddress = ReadString(obj, "quicAddress"),
             QuicStun = ReadString(obj, "quicStun"),
+            QuicStunCompare = ReadString(obj, "quicStunCompare"),
             E2eToken = ownE2eToken ? e2eToken : fallback?.E2eToken,
             E2eTokenFile = ownE2eToken ? e2eTokenFile : fallback?.E2eTokenFile,
             Local = local,

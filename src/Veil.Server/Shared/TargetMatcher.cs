@@ -22,6 +22,21 @@ namespace Veil.Core;
 /// </summary>
 internal static class TargetMatcher
 {
+    public static bool IsUdp(string? target) =>
+        target?.Trim().StartsWith("udp://", StringComparison.OrdinalIgnoreCase) == true;
+
+    public static bool TryUdp(string? target, out IPEndPoint endpoint)
+    {
+        endpoint = null!;
+        if (!IsUdp(target) || !IPEndPoint.TryParse(target!.Trim()[6..], out var parsed) ||
+            parsed.Port == 0 || parsed.Address.IsIPv4MappedToIPv6 || parsed.Address.IsIPv6Multicast ||
+            parsed.Address.Equals(IPAddress.Any) || parsed.Address.Equals(IPAddress.IPv6Any) ||
+            (parsed.AddressFamily == AddressFamily.InterNetwork && parsed.Address.GetAddressBytes()[0] >= 224) ||
+            !string.Equals(target.Trim(), $"udp://{parsed}", StringComparison.OrdinalIgnoreCase)) return false;
+        endpoint = parsed;
+        return true;
+    }
+
     public static bool TryParseEndpoint(string? input, out string host, out int port)
     {
         host = string.Empty;
@@ -90,6 +105,9 @@ internal static class TargetMatcher
 
     public static bool IsAllowed(string target, IEnumerable<string>? allowlist, bool allowWildcardStar)
     {
+        if (IsUdp(target))
+            return TryUdp(target, out var ep) && allowlist?.Any(rule =>
+                TryUdp(rule, out var allowed) && allowed.Equals(ep)) == true;
         if (!TryParseEndpoint(target, out var host, out var port))
             return false;
         return IsAllowed(host, port, allowlist, allowWildcardStar);

@@ -84,8 +84,9 @@ PY
     -subj /CN=203.0.113.1 -addext subjectAltName=IP:203.0.113.1 2>/dev/null
   cat > "$tmp/prelay.json" <<JSON
 {"Kestrel":{"Endpoints":{"Https":{"Url":"https://203.0.113.1:8444","Certificate":{"Path":"$tmp/pcert","KeyPath":"$tmp/pkey"}}}},
- "VeilRelay":{"Users":[{"Name":"tester","Token":"lab-test","AllowedSites":["west"],"AllowedTargets":["127.0.0.1:12223"]}],
- "Sites":[{"Id":"west","Token":"lab-agent"}]}}
+ "VeilRelay":{"Native":{"Tls":"203.0.113.1:8445","Certificate":"$tmp/pcert","PrivateKey":"$tmp/pkey"},
+ "Users":[{"Name":"tester","Token":"lab-test","AllowedSites":["west","native"],"AllowedTargets":["127.0.0.1:12223"]}],
+ "Sites":[{"Id":"west","Token":"lab-agent"},{"Id":"native","Token":"native-agent"}]}}
 JSON
   cat > "$tmp/pagent.json" <<JSON
 {"VeilAgent":{"SiteId":"west","Token":"lab-agent","RelayUrl":"wss://203.0.113.1:8444/api/v1/stream",
@@ -126,6 +127,27 @@ JSON
   run h iptables -D INPUT -p udp --dport 3478 -j DROP
   verify_mode 'QUIC punched'
   echo "Verified standalone QUIC behind two NATs before WG setup, WSS fallback and direct recovery"
+  # Both legs now use raw TLS without HTTP or WebSocket Upgrade.
+  sed -e 's|wss://203.0.113.1:8444/api/v1/stream|tls://203.0.113.1:8445|' \
+      -e 's/"west"/"native"/' -e 's/lab-agent/native-agent/' "$tmp/pagent.json" >"$tmp/nagent.json"
+  sed -e 's|wss://203.0.113.1:8444/api/v1/stream|tls://203.0.113.1:8445|' \
+      -e 's/"west"/"native"/' -e 's/15556/15557/' "$tmp/pclient.json" >"$tmp/nclient.json"
+  run 2 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/nagent.json" >"$tmp/nagent.log" 2>&1 &
+  wait_for grep -q 'Agent online' "$tmp/nagent.log"
+  run 1 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$client/veil.dll" --config "$tmp/nclient.json" test >"$tmp/nclient.log" 2>&1 &
+  wait_for grep -q 'listening on' "$tmp/nclient.log"
+  verify_native() {
+    run 1 curl --noproxy '*' -fsS --max-time 16 http://127.0.0.1:15557/data > "$tmp/nreceived"
+    cmp "$tmp/payload/data" "$tmp/nreceived"
+    grep 'tunnel established' "$tmp/nclient.log" | tail -n 1 | grep -F "$1"
+  }
+  verify_native 'QUIC punched'
+  run h iptables -I FORWARD -p udp -j DROP
+  verify_native 'relay→native'
+  grep -q 'using the paired TLS tunnel' "$tmp/nclient.log"
+  run h iptables -D FORWARD -p udp -j DROP
+  verify_native 'QUIC punched'
+  echo "Verified native TLS pairing, QUIC direct, TLS fallback and QUIC recovery behind two NATs"
   for site in h 1 2; do
     ip netns pids "$ns-$site" | xargs -r kill
   done

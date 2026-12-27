@@ -1,9 +1,9 @@
 name: Mesh Linux
 on:
   push:
-    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch]
+    branches: [feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch, feat/relay-transports]
   pull_request:
-    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport]
+    branches: [main, feat/mesh-wireguard-direct, feat/quic-direct-transport, feat/udp-hole-punch]
 permissions:
   contents: read
 jobs:
@@ -25,7 +25,9 @@ jobs:
           echo "89097dcf77bc8ac421f5bca1afe8826a268137f5639e93ddb039682059498ab5  $RUNNER_TEMP/quic.deb" | sha256sum -c
           dpkg-deb -x "$RUNNER_TEMP/quic.deb" "$RUNNER_TEMP/native"
           export LD_LIBRARY_PATH="$RUNNER_TEMP/native/usr/lib/x86_64-linux-gnu"
+          export VEIL_BENCHMARK="$RUNNER_TEMP/transport.log"
           dotnet test Veil.sln -c Release
+          cat "$VEIL_BENCHMARK"
       - run: |
           dotnet publish src/Veil.Relay -c Release -o /tmp/veil-relay
           dotnet publish src/Veil.Client -c Release -o /tmp/veil-client
@@ -33,3 +35,23 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y wireguard-tools iproute2 iptables iputils-ping
           sudo bash scripts/mesh-lab.sh "$(command -v dotnet)" /tmp/veil-relay /tmp/veil-agent /tmp/veil-client "$RUNNER_TEMP/native/usr/lib/x86_64-linux-gnu"
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Test Windows transports and measure loopback
+        shell: pwsh
+        env:
+          VEIL_REQUIRE_QUIC: "1"
+        run: |
+          $env:VEIL_BENCHMARK = Join-Path $env:RUNNER_TEMP "transport.log"
+          dotnet test Veil.sln -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content $env:VEIL_BENCHMARK
