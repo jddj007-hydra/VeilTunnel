@@ -118,6 +118,11 @@ class Controller(unittest.TestCase):
             sp.run(update, check=True)
             self.assertEqual(saved, (second / "controller.json").read_bytes())
 
+    def test_stun_requires_a_unicast_address_outside_the_virtual_network(self):
+        for address in ("0.1.2.3", "127.0.0.1", "10.88.1.1", "224.1.2.3", "255.255.255.255", 5):
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                render(dict(self.spec, stun=address), {}, [], [])
+
     def test_reject_unsafe_input(self):
         for name in ("../private", "/tmp", "HOME", "nul"):
             with self.assertRaises(ValueError):

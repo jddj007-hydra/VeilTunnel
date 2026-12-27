@@ -1,16 +1,13 @@
 """Offline, explicit authorization. Each revision is a separate private directory."""
 import argparse
-from ipaddress import IPv4Network, IPv4Address
+from ipaddress import IPv4Network
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import stat
-from init import tls_url, write
-
-PRIVATE = [IPv4Network(p) for p in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-RESERVED = IPv4Network("10.88.0.0/16")
+from init import PRIVATE, RESERVED, stun_address, tls_url, write
 
 
 def require(ok, why):
@@ -71,9 +68,7 @@ def render(spec, previous, rotate_links, rotate_sites):
     require(isinstance(sites, dict) and isinstance(links, list), "invalid topology")
     relays = [tls_url(r) for r in spec["relays"]]
     require(1 <= len(relays) <= 4 and len(set(relays)) == len(relays), "invalid Relay set")
-    stun = IPv4Address(spec["stun"])
-    require(not (stun.is_multicast or stun.is_unspecified or stun.is_loopback), "invalid STUN")
-    require(stun not in RESERVED, "STUN overlaps tunnel range")
+    stun = stun_address(spec["stun"])
     networks = []
     for name, prefixes in sites.items():
         check_site(name)

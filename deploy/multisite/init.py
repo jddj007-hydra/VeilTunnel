@@ -8,6 +8,18 @@ from pathlib import Path
 import secrets
 from urllib.parse import urlsplit
 
+PRIVATE = [IPv4Network(p) for p in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+RESERVED = IPv4Network("10.88.0.0/16")
+
+
+def stun_address(value):
+    if not isinstance(value, str):
+        raise ValueError("expected an IPv4 address string")
+    address = IPv4Address(value)
+    if not 0 < address.packed[0] < 224 or address.is_loopback or address in RESERVED:
+        raise ValueError("expected a unicast STUN address outside the tunnel range")
+    return address
+
 
 def tls_url(value):
     url = urlsplit(value)
@@ -30,18 +42,14 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--primary", type=tls_url, required=True)
     parser.add_argument("--secondary", type=tls_url, required=True)
-    parser.add_argument("--stun", type=IPv4Address, required=True, help="trusted IPv4 STUN server on port 3478")
+    parser.add_argument("--stun", type=stun_address, required=True, help="trusted IPv4 STUN server on port 3478")
     parser.add_argument("--lans", nargs=3, type=IPv4Network, metavar=("HOME", "OFFICE", "LAB"),
                         help="optional non-overlapping RFC1918 networks, published immediately if supplied")
     args = parser.parse_args()
     if args.primary == args.secondary:
         parser.error("choose two different Relay endpoints")
-    if args.stun.is_unspecified or args.stun.is_loopback or args.stun.is_multicast:
-        parser.error("expected a reachable STUN server")
-    private = [IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-    reserved = IPv4Network("10.88.0.0/16")
     for network in args.lans or []:
-        if (not any(network.subnet_of(n) for n in private) or network.overlaps(reserved)
+        if (not any(network.subnet_of(n) for n in PRIVATE) or network.overlaps(RESERVED)
                 or args.stun in network or sum(n.overlaps(network) for n in args.lans) != 1):
             parser.error("LAN overlap, non-private prefix or conflict with STUN or 10.88.0.0/16")
 
