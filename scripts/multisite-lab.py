@@ -43,6 +43,22 @@ def start(s, label, args):
                                    env=dict(os.environ, HOME=str(work), DOTNET_EnableDiagnostics="0"))
 
 
+def start_http(site, label, address, port, directory):
+    start(site, label, [sys.executable, "-m", "http.server", str(port),
+                        "--bind", address, "--directory", str(directory)])
+    # A running Python process may not have bound its socket yet. Check the
+    # actual file locally so no startup retry is counted as tunnel traffic.
+    host = "127.0.0.1" if address == "0.0.0.0" else address
+
+    def ready():
+        if children[label].poll() is not None:
+            raise RuntimeError(f"{label} exited during HTTP startup")
+        return run(site, "curl", "--noproxy", "*", "-fsI", "--max-time", "1",
+                   f"http://{host}:{port}/sample", check=False).returncode == 0
+
+    wait(ready, f"{label} HTTP payload not ready", limit=15)
+
+
 def stop(label):
     p = children.pop(label)
     p.terminate()
@@ -190,8 +206,7 @@ def compare():
         run(s, "ip", "addr", "add", wg[s] + "/32", "dev", "wgbench")
         run(s, "ip", "link", "set", "dev", "wgbench", "mtu", "1120", "up")
         run(s, "ip", "route", "add", wg[t] + "/32", "dev", "wgbench", "src", wg[s])
-        start(s, "bench-" + s, [sys.executable, "-m", "http.server", "12081",
-                                "--bind", "0.0.0.0", "--directory", str(payload)])
+        start_http(s, "bench-" + s, "0.0.0.0", 12081, payload)
 
     for src, dst in ("ab", "ba"):
         rates = {dev: [] for dev in addresses}
@@ -247,8 +262,7 @@ def soak(seconds):
     source = payload / "sample"
     source.write_bytes(os.urandom(1024 * 1024))
     for s in sites:
-        start(s, "http-" + s, [sys.executable, "-m", "http.server", "12080",
-                               "--bind", lan[s], "--directory", str(payload)])
+        start_http(s, "http-" + s, lan[s], 12080, payload)
 
     def transfer(pair):
         src, dst = pair
