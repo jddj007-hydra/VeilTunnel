@@ -16,6 +16,7 @@ public sealed class VeilNetOptions
     public string[] LocalSubnets { get; set; } = [];
     public string[] RemoteSubnets { get; set; } = [];
     public int Mtu { get; set; } = 1120;
+    public bool DynamicRoutes { get; set; }
     public bool Datagrams { get; set; }
 }
 
@@ -53,9 +54,64 @@ internal sealed class VeilNetPlan
     internal int Mtu { get; }
     internal string Contract { get; }
     internal string Expected { get; }
+    private readonly VeilNetOptions _policy;
+    internal string Announcement => _policy.DynamicRoutes
+        ? $"routes/1|{Mtu}|{_address}|{_policy.Peer}|{string.Join(',', _policy.LocalSubnets)}"
+        : Contract;
+    internal string Confirmation => _policy.DynamicRoutes ? Announcement : "veilnet/1";
+
+    // The policy never becomes the active routing table. Rebuild it from the
+    // authenticated peer's exports on every connection, including empty exports.
+    internal VeilNetPlan? Negotiate(string? message, bool confirmation = false)
+    {
+        if (!_policy.DynamicRoutes)
+            return message == (confirmation ? "veilnet/1" : Expected) ? this : null;
+        if (message is not { Length: > 0 and <= 512 }) return null;
+        var parts = message.Split('|');
+        if (parts.Length != 5 || parts[0] != "routes/1" || parts[1] != Mtu.ToString() ||
+            parts[2] != _policy.Peer || parts[3] != _address) return null;
+        string[] exports = parts[4].Length == 0 ? [] : parts[4].Split(',');
+        if (exports.Length > 16) return null;
+        try
+        {
+            foreach (var subnet in exports)
+            {
+                var route = Prefix.Parse(subnet);
+                if (!_remote.Skip(1).Any(p => p.Mask <= route.Mask && p.Matches(route.Network))) return null;
+            }
+            return new VeilNetPlan(new VeilNetOptions
+            {
+                Interface = _name, Address = _address, Peer = _policy.Peer, Mtu = Mtu,
+                LocalSubnets = _policy.LocalSubnets, RemoteSubnets = exports,
+                Datagrams = _policy.Datagrams, DynamicRoutes = true
+            });
+        }
+        catch (ArgumentException) { return null; }
+    }
+
+    // A site's LAN can be exported to several neighbors. Interface addresses
+    // and all possible imported destinations must have exactly one owner.
+    internal static void ValidateGroup(IEnumerable<VeilNetOptions> options)
+    {
+        var plans = options.Select(o => new VeilNetPlan(o)).ToArray();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var claimed = new List<Prefix>();
+        var lans = plans.SelectMany(p => p._local.Skip(1)).ToArray();
+        foreach (var plan in plans)
+        {
+            if (!names.Add(plan._name)) throw new ArgumentException("Duplicate VeilNet interface");
+            foreach (var prefix in plan._remote.Append(plan._local[0]))
+            {
+                if (claimed.Concat(lans).Any(p => p.Matches(prefix.Network) || prefix.Matches(p.Network)))
+                    throw new ArgumentException("Overlapping VeilNet peer destinations");
+                claimed.Add(prefix);
+            }
+        }
+    }
 
     internal VeilNetPlan(VeilNetOptions o)
     {
+        _policy = o;
         InterfaceCommand.CheckName(o.Interface);
         if (o.Mtu is < 576 or > 1150 || o.LocalSubnets is not { Length: <= 16 } ||
             o.RemoteSubnets is not { Length: <= 16 }) throw new ArgumentException("Invalid MTU or subnet count");

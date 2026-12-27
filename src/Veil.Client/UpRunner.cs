@@ -22,6 +22,7 @@ internal static class UpRunner
                 $"No enabled nodes in {cfg.Path}. Set \"enabled\": true or name the nodes: veil up home office");
 
         RejectSingleNodeFlags(cli);
+        Core.VeilNetPlan.ValidateGroup(nodes.Select(n => n.VeilNet).OfType<Core.VeilNetOptions>());
 
         if (cli.Daemon)
             return ServiceManager.SpawnUpDaemon(cli, names);

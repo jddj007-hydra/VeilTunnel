@@ -91,6 +91,7 @@ internal sealed class NodeConfig
     public string? E2eTokenFile { get; init; }
 
     public string? ConnectionMode { get; init; }
+    public string[] AdditionalRelays { get; init; } = [];
     public Core.VeilNetOptions? VeilNet { get; init; }
     public bool QuicIpv6 { get; init; }
     public int ProbeIntervalSeconds { get; init; }
@@ -327,6 +328,7 @@ internal static class ConfigStore
         return new ClientOptions
         {
             Server = uri,
+            AdditionalRelays = cli.Server == null ? node?.AdditionalRelays ?? [] : [],
             Site = site,
             User = user,
             Token = token,
@@ -425,6 +427,8 @@ internal static class ConfigStore
             User = user ?? fallback?.User,
             Token = ownToken ? token : fallback?.Token,
             TokenFile = ownToken ? tokenFile : fallback?.TokenFile,
+            AdditionalRelays = obj.TryGetProperty("additionalRelays", out var relays)
+                ? relays.Deserialize<string[]>() ?? [] : [],
             VeilNet = obj.TryGetProperty("veilNet", out var net) ?
                 net.Deserialize<Core.VeilNetOptions>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) : null,
             ConnectionMode = ReadString(obj, "connectionMode") ?? fallback?.ConnectionMode,

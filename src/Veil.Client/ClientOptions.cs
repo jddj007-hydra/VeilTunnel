@@ -2,6 +2,7 @@ namespace Veil.Client;
 
 internal sealed class ClientOptions
 {
+    public string[] AdditionalRelays { get; init; } = [];
     public required Uri Server { get; init; }
 
     /// <summary>

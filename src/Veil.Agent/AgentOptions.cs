@@ -15,6 +15,28 @@ public sealed class AgentOptions
 
     public Veil.Core.VeilNetOptions? VeilNet { get; set; }
 
+    public NetworkPeer[] NetworkPeers { get; set; } = [];
+
+    internal void CheckNetworks()
+    {
+        if (NetworkPeers.Length == 0) return;
+        if (VeilNet != null || Insecure || NetworkPeers.Length > 32)
+            throw new ArgumentException("NetworkPeers requires verified transport and replaces VeilNet");
+        var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var keys = new HashSet<string>(StringComparer.Ordinal) { E2eToken, ResolveToken() };
+        foreach (var peer in NetworkPeers)
+        {
+            if (!Veil.Core.TargetMatcher.ValidNetwork(peer.Target) || !targets.Add(peer.Target) ||
+                !EffectiveAllowedTargets.Contains(peer.Target) || string.IsNullOrWhiteSpace(peer.E2eToken) ||
+                !keys.Add(peer.E2eToken) || peer.VeilNet == null)
+                throw new ArgumentException("Each network peer needs an allowed unique target, key and plan");
+        }
+        if (EffectiveAllowedTargets.Where(Veil.Core.TargetMatcher.IsNetwork)
+            .Any(t => !NetworkPeers.Any(p => p.Target == t)))
+            throw new ArgumentException("Unbound network target");
+        Veil.Core.VeilNetPlan.ValidateGroup(NetworkPeers.Select(p => p.VeilNet!));
+    }
+
     public MeshOptions? Mesh { get; set; }
 
     public const string SectionName = "VeilAgent";
@@ -23,6 +45,7 @@ public sealed class AgentOptions
     public bool Enabled { get; set; } = true;
 
     /// <summary>Relay endpoint, e.g. wss://relay.example.com/api/v1/stream or tls://relay.example.com:8445.</summary>
+    public string[] AdditionalRelays { get; set; } = [];
     public string RelayUrl { get; set; } = string.Empty;
 
     /// <summary>Site ID registered on Veil.Relay (e.g. "site-01").</summary>
@@ -88,4 +111,11 @@ public sealed class AgentOptions
 
         return string.Empty;
     }
+}
+
+public sealed class NetworkPeer
+{
+    public string Target { get; set; } = "";
+    public string E2eToken { get; set; } = "";
+    public Veil.Core.VeilNetOptions? VeilNet { get; set; }
 }

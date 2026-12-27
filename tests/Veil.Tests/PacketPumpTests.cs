@@ -72,6 +72,7 @@ public class PacketPumpTests
         timer.Cancel();
         await run.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Contains("txPackets=1 txBytes=20 rxPackets=1 rxBytes=20", summary);
+        Assert.Contains("readBuffers=2", summary);
         Assert.Contains("dropOutbound=1 dropInbound=1 queueFull=0 deviceBusy=1", summary);
     }
 }

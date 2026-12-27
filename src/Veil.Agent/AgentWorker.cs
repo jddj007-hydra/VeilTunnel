@@ -19,9 +19,7 @@ public sealed class AgentWorker : BackgroundService
     private readonly IOptionsMonitor<AgentOptions> _optionsMonitor;
     private readonly ILogger<AgentWorker> _logger;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeSessions = new(StringComparer.Ordinal);
-    private readonly object _reloadGate = new();
-    private CancellationTokenSource? _connCts;
-    private IDisposable? _reloadSub;
+    private readonly object _sessionGate = new();
 
     private static readonly string AgentVersion =
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.3.0";
@@ -34,88 +32,53 @@ public sealed class AgentWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _reloadSub = _optionsMonitor.OnChange(OnOptionsChanged);
-        var delay = TimeSpan.Zero;
-
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
+                // Subscribe before taking the snapshot. A reload cancels all loops
+                // from this generation, never just the last connected relay.
+                using var generation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                using var subscription = _optionsMonitor.OnChange(_ =>
+                {
+                    try { generation.Cancel(); } catch (ObjectDisposedException) { }
+                });
                 var opts = _optionsMonitor.CurrentValue;
-
-                if (!opts.Enabled)
+                try
                 {
-                    CancelActiveSessions();
-                    _logger.LogInformation("Veil.Agent is disabled by config; waiting for reload…");
-                    await WaitUntilConfigChangeOrStopAsync(stoppingToken).ConfigureAwait(false);
-                    delay = TimeSpan.Zero;
-                    continue;
-                }
-
-                if (!ValidateOptions(opts, out var relayUri, out var token, out var validationError))
-                {
-                    _logger.LogError("Invalid VeilAgent configuration: {Error}", validationError);
-                    await DelayOrReloadAsync(TimeSpan.FromSeconds(10), stoppingToken).ConfigureAwait(false);
-                    continue;
-                }
-
-                if (delay > TimeSpan.Zero)
-                {
-                    _logger.LogInformation("Reconnecting to relay in {Sec:0.#}s…", delay.TotalSeconds);
-                    await DelayOrReloadAsync(delay, stoppingToken).ConfigureAwait(false);
-                    if (stoppingToken.IsCancellationRequested)
-                        break;
-                    // Re-read options after sleep in case config changed.
-                    opts = _optionsMonitor.CurrentValue;
-                    if (!opts.Enabled || !ValidateOptions(opts, out relayUri, out token, out _))
+                    if (!opts.Enabled)
                     {
-                        delay = TimeSpan.Zero;
-                        continue;
+                        CancelActiveSessions();
+                        await Task.Delay(Timeout.Infinite, generation.Token);
+                    }
+                    else if (!ValidateOptions(opts, out var primary, out var token, out var error))
+                    {
+                        _logger.LogError("Invalid VeilAgent configuration: {Error}", error);
+                        await Task.Delay(TimeSpan.FromSeconds(10), generation.Token);
+                    }
+                    else
+                    {
+                        var urls = RelayPolicy.Endpoints(primary!, opts.AdditionalRelays);
+                        await Task.WhenAll(urls.Select(url => MaintainAsync(opts, url, token, generation.Token)));
                     }
                 }
-
-                var (connectedOk, authRejected) = await RunControlConnectionAsync(opts, relayUri!, token, stoppingToken)
-                    .ConfigureAwait(false);
-
-                if (stoppingToken.IsCancellationRequested)
-                    break;
-
-                var initial = opts.ReconnectInitialDelay > TimeSpan.Zero
-                    ? opts.ReconnectInitialDelay
-                    : TimeSpan.FromSeconds(2);
-                var max = opts.ReconnectMaxDelay >= initial
-                    ? opts.ReconnectMaxDelay
-                    : TimeSpan.FromSeconds(30);
-
-                if (connectedOk)
-                {
-                    delay = initial;
-                }
-                else if (authRejected)
-                {
-                    delay = max;
-                }
-                else
-                {
-                    delay = delay <= TimeSpan.Zero
-                        ? initial
-                        : TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, max.TotalSeconds));
-                }
+                catch (OperationCanceledException) when (generation.IsCancellationRequested) { }
             }
         }
-        finally
-        {
-            _reloadSub?.Dispose();
-            CancelActiveSessions();
-        }
+        finally { CancelActiveSessions(); }
     }
 
-    private void OnOptionsChanged(AgentOptions _)
+    private async Task MaintainAsync(AgentOptions opts, Uri url, string token, CancellationToken ct)
     {
-        _logger.LogInformation("VeilAgent configuration reloaded; cycling control connection");
-        lock (_reloadGate)
+        var initial = opts.ReconnectInitialDelay > TimeSpan.Zero ? opts.ReconnectInitialDelay : TimeSpan.FromSeconds(2);
+        var max = opts.ReconnectMaxDelay >= initial ? opts.ReconnectMaxDelay : initial;
+        var delay = TimeSpan.Zero;
+        while (!ct.IsCancellationRequested)
         {
-            try { _connCts?.Cancel(); } catch { /* ignore */ }
+            var (connected, rejected) = await RunControlConnectionAsync(opts, url, token, ct);
+            delay = connected || (!rejected && delay == TimeSpan.Zero) ? initial : rejected ? max :
+                TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, max.TotalSeconds));
+            await Task.Delay(delay, ct);
         }
     }
 
@@ -126,9 +89,6 @@ public sealed class AgentWorker : BackgroundService
         CancellationToken stoppingToken)
     {
         using var connCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        lock (_reloadGate)
-            _connCts = connCts;
-
         var ct = connCts.Token;
         await using var owner = new OutboundLink(opts.Insecure);
         IFrameLink ws;
@@ -249,12 +209,7 @@ public sealed class AgentWorker : BackgroundService
         }
         finally
         {
-            lock (_reloadGate)
-            {
-                if (ReferenceEquals(_connCts, connCts))
-                    _connCts = null;
-            }
-
+            connCts.Cancel();
             await FrameIo.SafeCloseAsync(owner.Link, LinkClose.NormalClosure, "bye", CancellationToken.None)
                 .ConfigureAwait(false);
         }
@@ -354,8 +309,8 @@ public sealed class AgentWorker : BackgroundService
         Uri relayUri,
         CancellationToken ct)
     {
-        var current = _optionsMonitor.CurrentValue;
-
+        var current = opts;
+        ct.ThrowIfCancellationRequested();
         if (!current.Enabled)
         {
             await SendDialRejectAsync(controlChannel, dial.Sid, RelayProtocol.StatusForbidden, "agent paused", ct)
@@ -377,23 +332,19 @@ public sealed class AgentWorker : BackgroundService
             return;
         }
 
-        if (current.MaxSessions > 0 && _activeSessions.Count >= current.MaxSessions)
-        {
-            _logger.LogWarning("[{Sid}] rejected dial: agent max sessions ({Max}) reached",
-                dial.Sid, current.MaxSessions);
-            await SendDialRejectAsync(
-                controlChannel,
-                dial.Sid,
-                RelayProtocol.StatusBusy,
-                "agent max sessions reached",
-                ct).ConfigureAwait(false);
-            return;
-        }
-
-        var sessionCts = new CancellationTokenSource();
-        if (!_activeSessions.TryAdd(dial.Sid, sessionCts))
+        // Relay session IDs are not globally unique. Admission is atomic
+        // across control loops, but each network follows its own control link.
+        var key = relayUri.AbsoluteUri + "\n" + dial.Sid;
+        var sessionCts = TargetMatcher.IsNetwork(dial.Target)
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct) : new CancellationTokenSource();
+        bool admitted;
+        lock (_sessionGate)
+            admitted = (current.MaxSessions <= 0 || _activeSessions.Count < current.MaxSessions) &&
+                       _activeSessions.TryAdd(key, sessionCts);
+        if (!admitted)
         {
             sessionCts.Dispose();
+            await SendDialRejectAsync(controlChannel, dial.Sid, RelayProtocol.StatusBusy, "session unavailable", ct);
             return;
         }
 
@@ -406,7 +357,7 @@ public sealed class AgentWorker : BackgroundService
             }
             finally
             {
-                if (_activeSessions.TryRemove(dial.Sid, out var removed))
+                if (_activeSessions.TryRemove(key, out var removed))
                     removed.Dispose();
             }
         }, CancellationToken.None);
@@ -434,46 +385,6 @@ public sealed class AgentWorker : BackgroundService
         foreach (var kv in _activeSessions)
         {
             try { kv.Value.Cancel(); } catch { /* ignore */ }
-        }
-    }
-
-    private async Task WaitUntilConfigChangeOrStopAsync(CancellationToken stoppingToken)
-    {
-        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        lock (_reloadGate)
-            _connCts = waitCts;
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, waitCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { /* config changed or stopping */ }
-        finally
-        {
-            lock (_reloadGate)
-            {
-                if (ReferenceEquals(_connCts, waitCts))
-                    _connCts = null;
-            }
-        }
-    }
-
-    private async Task DelayOrReloadAsync(TimeSpan delay, CancellationToken stoppingToken)
-    {
-        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        lock (_reloadGate)
-            _connCts = waitCts;
-        try
-        {
-            await Task.Delay(delay, waitCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) { /* config changed or stopping */ }
-        finally
-        {
-            lock (_reloadGate)
-            {
-                if (ReferenceEquals(_connCts, waitCts))
-                    _connCts = null;
-            }
         }
     }
 
@@ -507,6 +418,15 @@ public sealed class AgentWorker : BackgroundService
             error = "Mesh requires Linux, verified WSS and valid local peer settings";
             return false;
         }
+
+        try
+        {
+            opts.CheckNetworks();
+            if (opts.AdditionalRelays.Length != 0 && (opts.Mesh != null || opts.Insecure))
+                throw new ArgumentException("AdditionalRelays requires verified transport without legacy WG Mesh");
+            RelayPolicy.Endpoints(relayUri, opts.AdditionalRelays);
+        }
+        catch (ArgumentException ex) { error = ex.Message; return false; }
 
         token = opts.ResolveToken();
         if (string.IsNullOrWhiteSpace(token))
