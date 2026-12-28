@@ -38,4 +38,26 @@ public class MeshRouteTests
         options.Links[1].Subnet = "192.168.1.128/25";
         Assert.False(options.Valid());
     }
+
+    [Fact]
+    public void AcceptMultiSubnetsAndEcmpFallback()
+    {
+        var link = Link(1);
+        link.Subnets = ["192.168.124.0/24", "192.168.10.0/24"];
+        var options = new MeshOptions { Interface = "mesh", FallbackInterface = "wg0", Links = [link] };
+        Assert.True(options.Valid());
+
+        link.Subnets = ["192.168.124.0/24", "192.168.124.128/25"];
+        Assert.False(options.Valid());
+
+        const string ecmpJson = """
+            [
+              {"dst":"192.168.124.0/24","metric":500,"nexthops":[{"dev":"wg0","weight":2},{"dev":"wg1","weight":3}]},
+              {"dst":"192.168.124.0/24","dev":"mesh","protocol":"242","metric":42}
+            ]
+            """;
+        var (found, fallback) = MeshRoute.InspectRouteJson(ecmpJson, "mesh", "wg0");
+        Assert.True(found);
+        Assert.True(fallback);
+    }
 }

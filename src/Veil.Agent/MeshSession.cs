@@ -29,7 +29,15 @@ public sealed class MeshLink
 {
     public string PublicKey { get; set; } = "";
     public string Subnet { get; set; } = "";
+    public List<string> Subnets { get; set; } = [];
     public string Probe { get; set; } = "";
+
+    public IEnumerable<string> AllSubnets()
+    {
+        if (!string.IsNullOrEmpty(Subnet)) yield return Subnet;
+        foreach (var s in Subnets)
+            if (!string.IsNullOrEmpty(s)) yield return s;
+    }
 }
 
 // Leases are scoped to a single authenticated control connection. No peer creation,
@@ -103,7 +111,7 @@ internal sealed class MeshSession(MeshOptions options, ILogger log)
         var device = options.Interface;
         var allowed = WireGuard.Rows(await WireGuard.RunAsync("wg", ct, "show", device, "allowed-ips"));
         var expected = new HashSet<string> { link.Probe + "/32" };
-        if (!string.IsNullOrEmpty(link.Subnet)) expected.Add(link.Subnet);
+        foreach (var subnet in link.AllSubnets()) expected.Add(subnet);
         if (!allowed.TryGetValue(link.PublicKey, out var prefixes) ||
             !expected.SetEquals(prefixes.Split(new[] { ' ', '\t', ',' }, StringSplitOptions.RemoveEmptyEntries)))
             throw new InvalidDataException("Expected dedicated WireGuard probe peer");

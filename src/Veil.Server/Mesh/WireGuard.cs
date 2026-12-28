@@ -70,11 +70,23 @@ internal static class WireGuard
             await RunAsync("wg", ct, "show", device, "latest-handshakes"));
     }
 
+    private static readonly string[] TrustedBinDirs = ["/usr/bin", "/bin", "/sbin", "/usr/sbin"];
+
+    internal static string ResolveTool(string tool)
+    {
+        foreach (var dir in TrustedBinDirs)
+        {
+            var path = Path.Combine(dir, tool);
+            if (File.Exists(path)) return path;
+        }
+        return "/usr/bin/" + tool;
+    }
+
     // Executables and selectors are fixed by callers, never received from the network.
     public static async Task<string> RunAsync(string tool, CancellationToken ct, params string[] args)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Mesh requires Linux");
-        var start = new ProcessStartInfo("/usr/bin/" + tool)
+        var start = new ProcessStartInfo(ResolveTool(tool))
         {
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
         };
