@@ -334,7 +334,7 @@ for i in 1 2; do
   run "$i" ping -nqc 1 -W 3 10.221.0.254
   cat > "$tmp/site$i.json" <<JSON
 {"VeilAgent":{"SiteId":"site$i","Token":"lab-$i","RelayUrl":"wss://203.0.113.1:8443/api/v1/stream",
- "E2eToken":"lab-end-to-end","QuicListenAddress":"10.221.0.$i","AllowedTargets":["127.0.0.1:12222"],"Mesh":{"Interface":"mesh","FallbackInterface":"wg0","Links":[{"PublicKey":"$(pub "$j")","Probe":"10.221.0.$j","Subnet":"10.60.$j.0/24"}]}}}
+ "E2eToken":"lab-end-to-end","QuicListenAddress":"10.221.0.$i","AllowedTargets":["127.0.0.1:12222"],"Mesh":{"Interface":"mesh","FallbackInterfaces":["wg0","veilfb0"],"Links":[{"PublicKey":"$(pub "$j")","Probe":"10.221.0.$j","Subnet":"10.60.$j.0/24"}]}}}
 JSON
 done
 
@@ -431,6 +431,9 @@ if [[ "${VEIL_TEST_H2_FALLBACK:-}" == "1" && -n "$client" ]]; then
   echo "Running optional WG Mesh + H2 VeilNet fallback drill (metric 42 / metric 500)"
   run 1 test -e /dev/net/tun
   run 2 test -e /dev/net/tun
+  # The standalone transport phase stopped the relay on 8444. The mesh hub uses 8443.
+  run h "$dotnet" "$relay/veil-relay.dll" --config "$tmp/prelay.json" >"$tmp/h2-relay.log" 2>&1 &
+  wait_for grep -q 'Now listening' "$tmp/h2-relay.log"
   cat > "$tmp/h2-vnet-agent.json" <<JSON
 {"VeilAgent":{"SiteId":"vnet","Token":"vnet-agent","RelayUrl":"h2://203.0.113.1:8444/api/v1/stream",
  "E2eToken":"lab-vnet-e2e","AllowedTargets":["net://office"],
@@ -439,19 +442,39 @@ if [[ "${VEIL_TEST_H2_FALLBACK:-}" == "1" && -n "$client" ]]; then
 JSON
   cat > "$tmp/h2-vnet-client.json" <<JSON
 {"nodes":{"vnet":{"server":"h2://203.0.113.1:8444/api/v1/stream","user":"tester","site":"vnet",
- "token":"lab-test","e2eToken":"lab-vnet-e2e","remote":"net://office",
+ "token":"lab-test","e2eToken":"lab-vnet-e2e","remote":"net://office","connectionMode":"relay-only",
  "veilNet":{"interface":"veilfb0","address":"10.89.0.1","peer":"10.89.0.2",
   "localSubnets":["10.60.1.0/24"],"remoteSubnets":["10.60.2.0/24"],"mtu":1120,"routeMetric":500}}}}
 JSON
-  # Ensure routes are distinct from existing wg0/mesh during the isolated probe.
+  # Hand metric 500 to VeilNet so the original wg0 route cannot carry this probe.
+  for i in 1 2; do
+    run "$i" ip -4 route del "10.60.$((3-i)).0/24" dev wg0 metric 500
+  done
   run 2 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/h2-vnet-agent.json" >"$tmp/h2-vnet-agent.log" 2>&1 &
   wait_for grep -q 'Agent online' "$tmp/h2-vnet-agent.log"
-  run 1 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$client/veil.dll" --config "$tmp/h2-vnet-client.json" vnet >"$tmp/h2-vnet-client.log" 2>&1 &
-  wait_for grep -q 'VeilNet veilfb0 active' "$tmp/h2-vnet-client.log"
+  ip netns exec "$ns-1" env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$client/veil.dll" --config "$tmp/h2-vnet-client.json" vnet >"$tmp/h2-vnet-client.log" 2>&1 &
+  h2pid=$!
+  wait_for grep -q 'VeilNet veilfb0 active via relay' "$tmp/h2-vnet-client.log"
   run 1 ip -4 route show exact 10.60.2.0/24 | grep -q 'dev veilfb0 .*metric 500'
   run 2 ip -4 route show exact 10.60.1.0/24 | grep -q 'dev veilfb0 .*metric 500'
-  run lan1 ping -nqc 2 -W 2 10.60.2.2
-  echo "Optional H2 VeilNet metric 500 fallback drill passed"
+  wait_for path_is mesh
+  run h iptables -I FORWARD -p udp --dport 51900 -j DROP
+  wait_for path_is veilfb0
+  check_lans
+  run h iptables -D FORWARD -p udp --dport 51900 -j DROP
+  wait_for path_is mesh
+  check_lans
+  echo "Verified both LANs switched from mesh to H2 VeilNet and back"
+
+  # Restore the original fallback for the independent control-loss test.
+  kill -TERM "$h2pid"
+  wait "$h2pid" || true
+  h2_gone() { ! run "$1" ip link show veilfb0 >/dev/null 2>&1; }
+  for i in 1 2; do
+    wait_for h2_gone "$i"
+    run "$i" ip -4 route add "10.60.$((3-i)).0/24" dev wg0 metric 500
+  done
+  wait_for path_is mesh
 fi
 
 # Control loss must revoke only the preferred routes.

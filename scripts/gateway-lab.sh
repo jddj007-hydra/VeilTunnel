@@ -43,29 +43,34 @@ run a ip address add 172.28.91.1/30 dev near
 run b ip address add 172.28.91.2/30 dev far
 run a ip link set near up
 run b ip link set far up
-cat > "$tmp/relay.json" <<'JSON'
-{"VeilRelay":{"Native":{"Tcp":"172.28.91.1:18489"},
+umask 077
+# Only the lab endpoints trust this short-lived certificate. The key stays with the relay.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=172.28.91.1 \
+  -addext subjectAltName=IP:172.28.91.1 -keyout "$tmp/relay.key" -out "$tmp/relay.crt" 2>/dev/null
+cat > "$tmp/relay.json" <<JSON
+{"VeilRelay":{"Native":{"Tls":"172.28.91.1:18489","Certificate":"$tmp/relay.crt","PrivateKey":"$tmp/relay.key"},
 "Users":[{"Name":"lab","Token":"lab-client","AllowedSites":["arm"],"AllowedTargets":["net://lab"]}],
 "Sites":[{"Id":"arm","Token":"lab-agent","AllowedTargets":["net://lab"]}]}}
 JSON
 cat > "$tmp/agent.json" <<'JSON'
-{"VeilAgent":{"SiteId":"arm","Token":"lab-agent","RelayUrl":"tcp://172.28.91.1:18489","E2eToken":"test-private-key",
+{"VeilAgent":{"SiteId":"arm","Token":"lab-agent","RelayUrl":"tls://172.28.91.1:18489","E2eToken":"test-private-key",
 "QuicListenAddress":"172.28.91.1","AllowedTargets":["net://lab"],
 "VeilNet":{"Address":"10.87.0.1","Peer":"10.87.0.2","Datagrams":true}}}
 JSON
 cat > "$tmp/client.json" <<'JSON'
-{"nodes":{"gateway":{"site":"arm","user":"lab","token":"lab-client","server":"tcp://172.28.91.1:18489",
+{"nodes":{"gateway":{"site":"arm","user":"lab","token":"lab-client","server":"tls://172.28.91.1:18489",
 "remote":"net://lab","e2eToken":"test-private-key","quicAddress":"172.28.91.1","connectionMode":"direct-only",
 "reconnect":true,"reconnectDelay":1,"veilNet":{"address":"10.87.0.2","peer":"10.87.0.1","datagrams":true}}}}
 JSON
 run a "$dotnet" "$relay/veil-relay.dll" --config "$tmp/relay.json" --urls http://127.0.0.1:18090 >"$tmp/relay.log" 2>&1 &
 wait_for grep -q 'Now listening' "$tmp/relay.log"
-agent=("$tmp/veilnet-agent-$rid/bin/veil-agent" --config "$tmp/agent.json")
-client=("$tmp/veilnet-client-$rid/bin/veil" --config "$tmp/client.json" gateway)
+agent=(env SSL_CERT_FILE="$tmp/relay.crt" "$tmp/veilnet-agent-$rid/bin/veil-agent" --config "$tmp/agent.json")
+client=(env SSL_CERT_FILE="$tmp/relay.crt" "$tmp/veilnet-client-$rid/bin/veil" --config "$tmp/client.json" gateway)
 if [[ -n $root ]]; then
   sed 's/192.0.2.10/198.51.100.10/g' deploy/multisite/topology.example.json >"$tmp/site-plan.json"
   python3 -B deploy/multisite/manage.py "$tmp/site-plan.json" "$tmp/mesh"
-  ow=(chroot "$root" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DOTNET_EnableDiagnostics=0)
+  install -m 644 "$tmp/relay.crt" "$root/tmp/relay.crt"
+  ow=(chroot "$root" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root DOTNET_EnableDiagnostics=0 SSL_CERT_FILE=/tmp/relay.crt)
   for role in agent client; do
     name="veilnet-$role-$rid"
     cp -R "$tmp/$name" "$root/tmp/$name"

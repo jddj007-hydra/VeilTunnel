@@ -19,8 +19,8 @@ created = []
 ns = {s: f"vm-{os.getpid()}-{s}" for s in sites + "r"}
 ip = {s: f"172.28.92.{i}" for i, s in enumerate("rabc", 1)}
 lan = {s: f"10.9.{i}.1" for i, s in enumerate(sites, 1)}
-primary = f"tcp://{ip['r']}:18901"
-backup = f"tcp://{ip['r']}:18902"
+primary = f"tls://{ip['r']}:18901"
+backup = f"tls://{ip['r']}:18902"
 
 
 def run(s, *cmd, check=True):
@@ -40,7 +40,8 @@ def start(s, label, args):
     with (work / (label + ".log")).open("a") as out:
         children[label] = sp.Popen(["ip", "netns", "exec", ns[s], *args],
                                    stdout=out, stderr=sp.STDOUT, cwd=work,
-                                   env=dict(os.environ, HOME=str(work), DOTNET_EnableDiagnostics="0"))
+                                   env=dict(os.environ, HOME=str(work), DOTNET_EnableDiagnostics="0",
+                                            SSL_CERT_FILE=str(work / "local.crt")))
 
 
 def start_http(site, label, address, port, directory):
@@ -101,8 +102,12 @@ def plan(edge, s):
                 Datagrams=True, DynamicRoutes=True)
 
 
+def tls_listener(port):
+    return dict(Tls=f"{ip['r']}:{port}", Certificate=str(work / "local.crt"), PrivateKey=str(work / "local.key"))
+
+
 def server(port):
-    cfg = dict(AdminToken=(work / "admin.token").read_text(), Native={"Tcp": f"{ip['r']}:{port}"},
+    cfg = dict(AdminToken=(work / "admin.token").read_text(), Native=tls_listener(port),
                Sites=[dict(Id=s, Token="site-" + s, AllowedTargets=[
                    "net://" + e for e in edges if e.endswith(s)]) for s in "bc"],
                Users=[dict(Name=e, Token="user-" + e, AllowedSites=[e[1]],
@@ -320,16 +325,11 @@ def check_revisions():
     sp.run([*generate, third, "--previous", second], check=True)
     assert json.loads((third / "retired.json").read_text()) == ["office/agent.json"]
 
-    cert, key = work / "local.crt", work / "local.key"
-    sp.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-            "-subj", f"/CN={ip['r']}", "-addext", f"subjectAltName=IP:{ip['r']}",
-            "-keyout", key, "-out", cert], check=True, stderr=sp.DEVNULL)
     config = work / "managed.json"
 
     def apply_acl(revision):
         acl = json.loads((revision / "relay-acl.json").read_text())
-        acl["VeilRelay"]["Native"] = dict(Tls=f"{ip['r']}:18445",
-                                         Certificate=str(cert), PrivateKey=str(key))
+        acl["VeilRelay"]["Native"] = tls_listener(18445)
         replacement = work / "next.json"
         replacement.write_text(json.dumps(acl))
         replacement.replace(config)
@@ -337,7 +337,7 @@ def check_revisions():
     def role(revision, site, kind):
         name = {"a": "home", "b": "office", "c": "lab"}[site]
         exe = agent + "/veil-agent.dll" if kind == "agent" else client + "/veil.dll"
-        args = ["env", f"SSL_CERT_FILE={cert}", dotnet, exe, "--config", str(revision / name / (kind + ".json"))]
+        args = [dotnet, exe, "--config", str(revision / name / (kind + ".json"))]
         if kind == "client":
             args.append("up" if site == "a" else "edge-3")
         start(site, "managed-" + kind + site, args)
@@ -393,6 +393,9 @@ def check_revisions():
 
 def exercise():
     setup()
+    sp.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", f"/CN={ip['r']}", "-addext", f"subjectAltName=IP:{ip['r']}",
+            "-keyout", work / "local.key", "-out", work / "local.crt"], check=True, stderr=sp.DEVNULL)
     check_revisions()
     (work / "admin.token").write_text(secrets.token_hex(32))
     server(18901)

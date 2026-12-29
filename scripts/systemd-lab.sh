@@ -16,6 +16,8 @@ cleanup() {
   rm -rf "$stage"
 }
 trap cleanup EXIT
+# PrivateTmp hides the original lab directory from the service processes.
+install -m 644 "$src/relay.crt" "$stage/relay.crt"
 for role in agent client; do
   site=a
   if [[ $role == client ]]; then site=b; fi
@@ -24,6 +26,7 @@ for role in agent client; do
   sed -e "s|/opt/|$stage/|g" -e "s|/etc/veilnet/|$stage/|g" \
       -e "s|/run/veilnet-|/run/$tag-|g" -e "s|RuntimeDirectory=veilnet-|RuntimeDirectory=$tag-|g" \
       -e "/^\[Service\]/a NetworkNamespacePath=/run/netns/$ns-$site" \
+      -e "/^\[Service\]/a Environment=SSL_CERT_FILE=$stage/relay.crt" \
       "deploy/multisite/veilnet-$role.service" >"/run/systemd/system/$tag-$role.service"
 done
 systemctl daemon-reload
