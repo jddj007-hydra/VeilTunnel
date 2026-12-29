@@ -8,7 +8,7 @@ namespace Veil.Server;
 /// Binary framing used <em>inside</em> the encrypted tunnel.
 ///
 /// Wire (WebSocket) order after HTTP upgrade:
-///   1. Cleartext crypto handshake (see <see cref="SessionCrypto"/>) — public keys only
+///   1. Cleartext crypto handshake (see <see cref="Veil.Core.VeilCrypto"/>) — public keys only
 ///   2. All subsequent WS binary messages are AES-GCM sealed frames
 ///      whose plaintext is one of the structures below
 ///

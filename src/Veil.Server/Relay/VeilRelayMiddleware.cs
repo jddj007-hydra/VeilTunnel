@@ -27,13 +27,14 @@ public sealed class VeilRelayMiddleware
     private readonly VeilRelayRegistry _registry;
     private readonly ILogger<VeilRelayMiddleware> _logger;
     private readonly bool _enforcePath;
+    private readonly bool _hasNext;
 
     public VeilRelayMiddleware(
         RequestDelegate next,
         IOptionsMonitor<VeilRelayOptions> options,
         VeilRelayRegistry registry,
         ILogger<VeilRelayMiddleware> logger)
-        : this(next, options, registry, logger, enforcePath: true)
+        : this(next, options, registry, logger, enforcePath: true, hasNext: true)
     {
     }
 
@@ -42,13 +43,15 @@ public sealed class VeilRelayMiddleware
         IOptionsMonitor<VeilRelayOptions> options,
         VeilRelayRegistry registry,
         ILogger<VeilRelayMiddleware> logger,
-        bool enforcePath)
+        bool enforcePath,
+        bool hasNext = false)
     {
         _next = next;
         _options = options;
         _registry = registry;
         _logger = logger;
         _enforcePath = enforcePath;
+        _hasNext = hasNext;
     }
 
     public Task InvokeAsync(HttpContext context) => InvokeCoreAsync(context, pathAlreadyMatched: false);
@@ -67,6 +70,18 @@ public sealed class VeilRelayMiddleware
 
         if (!context.WebSockets.IsWebSocketRequest)
         {
+            if (opts.FallbackToNextMiddleware || !string.IsNullOrWhiteSpace(opts.FallbackUrl))
+            {
+                if (_hasNext)
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             await context.Response.WriteAsync("Bad Request").ConfigureAwait(false);
             return;

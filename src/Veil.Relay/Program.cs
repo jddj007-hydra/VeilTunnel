@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Options;
+using Veil.Relay;
 using Veil.Server.Relay;
 
 string? explicitConfig = null;
@@ -61,6 +62,14 @@ builder.Services.AddLogging(l => l.AddSimpleConsole(o =>
 
 var app = builder.Build();
 
+var opts = app.Services.GetRequiredService<IOptions<VeilRelayOptions>>().Value;
+FallbackProxy? fallbackProxy = null;
+if (!string.IsNullOrWhiteSpace(opts.FallbackUrl))
+{
+    fallbackProxy = new FallbackProxy(opts.FallbackUrl, app.Logger);
+    app.Lifetime.ApplicationStopping.Register(fallbackProxy.Dispose);
+}
+
 app.UseForwardedHeaders();
 app.UseWebSockets(new WebSocketOptions
 {
@@ -69,16 +78,23 @@ app.UseWebSockets(new WebSocketOptions
 
 app.UseVeilRelay();
 
-app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
-app.MapVeilRelayAdmin();
+if (opts.ExposeHealthEndpoint)
+    app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 
-var opts = app.Services.GetRequiredService<IOptions<VeilRelayOptions>>().Value;
+if (!string.IsNullOrWhiteSpace(opts.AdminToken) || fallbackProxy is null)
+    app.MapVeilRelayAdmin();
+
+if (fallbackProxy is not null)
+    app.MapFallback(ctx => fallbackProxy.ForwardAsync(ctx));
+
 app.Logger.LogInformation(
-    "Veil.Relay up; path={Path}, sites={Sites}, users={Users}, admin={Admin}",
+    "Veil.Relay up; path={Path}, sites={Sites}, users={Users}, admin={Admin}, health={Health}, fallback={Fallback}",
     opts.Path,
     opts.Sites.Count,
     opts.Users.Count,
-    string.IsNullOrWhiteSpace(opts.AdminToken) ? "disabled" : opts.AdminPath);
+    string.IsNullOrWhiteSpace(opts.AdminToken) ? "disabled" : opts.AdminPath,
+    opts.ExposeHealthEndpoint,
+    fallbackProxy is null ? "disabled" : fallbackProxy.BaseUri.ToString());
 
 if (!app.Environment.IsDevelopment())
 {

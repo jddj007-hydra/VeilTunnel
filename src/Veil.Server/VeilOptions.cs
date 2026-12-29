@@ -50,4 +50,12 @@ public sealed class VeilOptions
     /// Max concurrent active tunnel sessions. 0 = unlimited.
     /// </summary>
     public int MaxSessions { get; set; } = 64;
+
+    /// <summary>
+    /// When true and hosted via UseVeil(), non-WebSocket HTTP requests to <see cref="Path"/>
+    /// fall through to the next middleware (e.g. a real website or reverse proxy) instead of
+    /// returning 400 Bad Request. When hosted via MapVeil() without a downstream pipeline,
+    /// returns 404 Not Found. Defaults to false for backward compatibility.
+    /// </summary>
+    public bool FallbackToNextMiddleware { get; set; }
 }

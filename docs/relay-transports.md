@@ -67,6 +67,16 @@
 
 每个来源 IP 和端口独立建会话，最多 32 个来源，每个队列容纳 8 个报文，过载丢弃新报文。单报文最多 65507 字节，空闲 60 秒清理，Agent 配了更短的空闲时间时使用较短值。报文通过可靠流逐条加密，保留边界。丢包重传可能增加等待时间，当前未使用 QUIC DATAGRAM。
 
+## 防探测与真实站点回落
+
+默认情况下，普通 HTTP 请求访问隧道路径返回 `400 Bad Request`，独立 `Veil.Relay` 暴露 `/health`。与真实网站共用入口时，可开启以下向后兼容选项：
+
+- **形态 A/B/C（`Veil:*`）**：设置 `FallbackToNextMiddleware: true`。使用 `UseVeil()` 时，非 WebSocket 请求会继续落到后续中间件（例如 `Veil.Edge` 的 YARP 反代）。`Veil.Edge` 示例默认启用此选项，并支持在配置了 `VeilRelay:Sites` 或 `VeilRelay:Users` 时同端口挂载形态 D 中继。
+- **形态 D（`VeilRelay:*`）**：
+  - `FallbackToNextMiddleware: true`：宿主内嵌使用 `UseVeilRelay()` 时，非 WebSocket 请求透传给后续站点/反代。
+  - `FallbackUrl: "http://127.0.0.1:8080/"`：独立 `Veil.Relay` 进程内置轻量反向代理，将非隧道 HTTP 请求与未匹配路径透明转发到指定上游站点（上游不可达时返回干净的 `502 Bad Gateway`）。
+  - `ExposeHealthEndpoint: false`：关闭 `/health` 端点，避免暴露固定健康检查指纹；同时启用 `FallbackUrl` 且未设置 `AdminToken` 时，`/admin/sites` 也会透传给上游站点。
+
 ## 复现验证
 
 运行 [CI](../.github/workflows/mesh.yml) 或在具备 .NET 10 和 QUIC 支持的环境执行以下命令。

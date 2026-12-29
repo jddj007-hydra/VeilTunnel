@@ -45,6 +45,26 @@ public sealed class VeilRelayOptions
     /// <summary>Global maximum concurrent spliced data sessions. 0 = unlimited.</summary>
     public int MaxSessions { get; set; } = 256;
 
+    /// <summary>
+    /// When true and hosted via UseVeilRelay(), non-WebSocket HTTP requests to <see cref="Path"/>
+    /// fall through to the next middleware instead of returning 400 Bad Request.
+    /// Defaults to false for backward compatibility (automatically enabled in Veil.Relay when
+    /// <see cref="FallbackUrl"/> is configured).
+    /// </summary>
+    public bool FallbackToNextMiddleware { get; set; }
+
+    /// <summary>
+    /// Whether standalone Veil.Relay exposes the unauthenticated /health endpoint.
+    /// Set to false to reduce probing fingerprint when disguised behind a real site.
+    /// </summary>
+    public bool ExposeHealthEndpoint { get; set; } = true;
+
+    /// <summary>
+    /// Optional upstream HTTP/HTTPS base URL (e.g. http://127.0.0.1:8080/) to which standalone
+    /// Veil.Relay transparently forwards non-tunnel HTTP requests.
+    /// </summary>
+    public string? FallbackUrl { get; set; }
+
     /// <summary>Registered customer/remote sites that agents may authenticate as.</summary>
     public List<RelaySiteOptions> Sites { get; set; } = [];
 

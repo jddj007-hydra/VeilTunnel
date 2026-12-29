@@ -1,12 +1,27 @@
 using System.Net;
 using Microsoft.AspNetCore.HttpOverrides;
 using Veil.Server;
+using Veil.Server.Relay;
 using Yarp.ReverseProxy.Configuration;
 using Yarp.ReverseProxy.Transforms;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddVeil(builder.Configuration);
+
+// Optional Mode D Reverse Relay co-hosted on the same 443 Edge entrypoint.
+var relaySection = builder.Configuration.GetSection(VeilRelayOptions.SectionName);
+var enableRelay = relaySection.GetSection("Sites").GetChildren().Any() ||
+                  relaySection.GetSection("Users").GetChildren().Any();
+if (enableRelay)
+{
+    builder.Services.AddVeilRelay(builder.Configuration);
+    builder.Services.PostConfigure<VeilRelayOptions>(o =>
+    {
+        if (string.IsNullOrWhiteSpace(relaySection["FallbackToNextMiddleware"]))
+            o.FallbackToNextMiddleware = true;
+    });
+}
 
 var edgeSection = builder.Configuration.GetSection("Edge");
 var upstreamUrl = edgeSection["UpstreamUrl"] ?? "http://127.0.0.1:5081/";
@@ -110,17 +125,21 @@ app.UseWebSockets(new WebSocketOptions
     KeepAliveInterval = TimeSpan.FromSeconds(30)
 });
 
-// Non-matching paths fall through; matching non-WS returns 400 (never proxied).
+// Non-matching paths fall through; when FallbackToNextMiddleware is true, non-WS hits
+// on the tunnel path also fall through to YARP so probes see the real upstream site.
 app.UseVeil();
+if (enableRelay)
+    app.UseVeilRelay();
 
 app.MapReverseProxy();
 
 app.Logger.LogInformation(
-    "Veil.Edge up; upstream={Upstream} host={Host} stripPort={Strip} veilPath={Path}",
+    "Veil.Edge up; upstream={Upstream} host={Host} stripPort={Strip} veilPath={Path} relay={Relay}",
     upstreamUrl,
     string.IsNullOrEmpty(upstreamHost) ? "(client Host)" : upstreamHost,
     stripHostPort,
-    builder.Configuration["Veil:Path"] ?? "/api/v1/stream");
+    builder.Configuration["Veil:Path"] ?? "/api/v1/stream",
+    enableRelay);
 
 app.Run();
 

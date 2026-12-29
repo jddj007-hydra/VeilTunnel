@@ -1,14 +1,14 @@
 using System.Net;
-using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Veil.Core;
 
 namespace Veil.Server;
 
 /// <summary>
-/// ASP.NET Core middleware that hosts the tunnel WebSocket endpoint.
+/// ASP.NET Core middleware that hosts the tunnel endpoint.
 /// Non-matching paths fall through to the rest of the pipeline unchanged.
 /// Auth is E2E only (token bound into session KDF) — HTTP upgrade carries no secret.
 /// </summary>
@@ -19,13 +19,14 @@ public sealed class VeilMiddleware
     private readonly ILogger<VeilMiddleware> _logger;
     private readonly VeilSessionGate _gate;
     private readonly bool _enforcePath;
+    private readonly bool _hasNext;
 
     public VeilMiddleware(
         RequestDelegate next,
         IOptionsMonitor<VeilOptions> options,
         ILogger<VeilMiddleware> logger,
         VeilSessionGate gate)
-        : this(next, options, logger, gate, enforcePath: true)
+        : this(next, options, logger, gate, enforcePath: true, hasNext: true)
     {
     }
 
@@ -34,13 +35,15 @@ public sealed class VeilMiddleware
         IOptionsMonitor<VeilOptions> options,
         ILogger<VeilMiddleware> logger,
         VeilSessionGate gate,
-        bool enforcePath)
+        bool enforcePath,
+        bool hasNext = false)
     {
         _next = next;
         _options = options;
         _logger = logger;
         _gate = gate;
         _enforcePath = enforcePath;
+        _hasNext = hasNext;
     }
 
     public Task InvokeAsync(HttpContext context) => InvokeCoreAsync(context, pathAlreadyMatched: false);
@@ -62,6 +65,18 @@ public sealed class VeilMiddleware
 
         if (!context.WebSockets.IsWebSocketRequest)
         {
+            if (opts.FallbackToNextMiddleware)
+            {
+                if (_hasNext)
+                {
+                    await _next(context).ConfigureAwait(false);
+                    return;
+                }
+
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
             // Look like a boring API that only accepts a specific upgrade.
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             await context.Response.WriteAsync("Bad Request").ConfigureAwait(false);
@@ -78,35 +93,74 @@ public sealed class VeilMiddleware
             return;
         }
 
-        WebSocket? ws = null;
+        IFrameLink? link = null;
         try
         {
             // Accept without inspecting Authorization / custom API-key headers.
-            ws = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+            var ws = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+            link = new WebSocketLink(ws);
             _logger.LogInformation(
                 "[{Id}] WebSocket accepted from {IP}",
                 sessionId,
                 clientIp);
 
-            var session = new TunnelSession(ws, opts, _logger, sessionId);
-            await session.RunAsync(context.RequestAborted).ConfigureAwait(false);
+            await RunSessionAsync(link, opts, clientIp, sessionId, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch
+        {
+            _gate.Exit(sessionId);
+            if (link is not null)
+                await link.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Serves a pre-established non-WebSocket <see cref="IFrameLink"/> (e.g. HTTP/2, HTTP/3, or StreamLink).
+    /// Returns false if the session gate is full (the link is closed and disposed).
+    /// </summary>
+    internal async Task<bool> ServeAsync(IFrameLink link, string remoteIp, CancellationToken ct)
+    {
+        var opts = _options.CurrentValue;
+        var sessionId = ShortId();
+        if (!_gate.TryEnter(sessionId, opts.MaxSessions))
+        {
+            _logger.LogWarning("Tunnel session limit reached ({Max})", opts.MaxSessions);
+            try
+            {
+                await FrameIo.SafeCloseAsync(link, LinkClose.NormalClosure, "busy", CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                await link.DisposeAsync().ConfigureAwait(false);
+            }
+            return false;
+        }
+
+        _logger.LogInformation("[{Id}] tunnel link accepted from {IP}", sessionId, remoteIp);
+        await RunSessionAsync(link, opts, remoteIp, sessionId, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task RunSessionAsync(
+        IFrameLink link,
+        VeilOptions opts,
+        string clientIp,
+        string sessionId,
+        CancellationToken ct)
+    {
+        try
+        {
+            var session = new TunnelSession(link, opts, _logger, sessionId);
+            await session.RunAsync(ct).ConfigureAwait(false);
         }
         finally
         {
             _gate.Exit(sessionId);
-            if (ws is not null && ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
-            {
-                try
-                {
-                    await ws.CloseAsync(
-                        WebSocketCloseStatus.NormalClosure,
-                        "bye",
-                        CancellationToken.None).ConfigureAwait(false);
-                }
-                catch { /* already closing */ }
-            }
-
-            ws?.Dispose();
+            await FrameIo.SafeCloseAsync(link, LinkClose.NormalClosure, "bye", CancellationToken.None)
+                .ConfigureAwait(false);
+            await link.DisposeAsync().ConfigureAwait(false);
         }
     }
 

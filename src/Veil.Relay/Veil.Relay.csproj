@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Veil.Server\Veil.Server.csproj" />
+    <InternalsVisibleTo Include="Veil.Tests" />
   </ItemGroup>
 
 </Project>

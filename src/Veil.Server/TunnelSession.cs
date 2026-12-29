@@ -2,23 +2,24 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
+using Veil.Core;
 
 namespace Veil.Server;
 
 /// <summary>
-/// One authenticated WebSocket session that bridges to a single TCP endpoint.
+/// One authenticated tunnel session that bridges an <see cref="IFrameLink"/> to a single TCP endpoint.
 /// Wire order: crypto handshake → encrypted open/status → encrypted TCP relay.
 /// </summary>
 internal sealed class TunnelSession
 {
-    private readonly WebSocket _ws;
+    private readonly IFrameLink _link;
     private readonly VeilOptions _options;
     private readonly ILogger _logger;
     private readonly string _sessionId;
 
-    public TunnelSession(WebSocket ws, VeilOptions options, ILogger logger, string sessionId)
+    public TunnelSession(IFrameLink link, VeilOptions options, ILogger logger, string sessionId)
     {
-        _ws = ws;
+        _link = link;
         _options = options;
         _logger = logger;
         _sessionId = sessionId;
@@ -31,23 +32,24 @@ internal sealed class TunnelSession
             sessionCts.CancelAfter(_options.IdleTimeout);
 
         var token = sessionCts.Token;
-        SessionCrypto? crypto = null;
+        VeilCrypto? crypto = null;
 
         try
         {
             // 1) E2E crypto handshake (cleartext public keys only)
             try
             {
-                crypto = await SessionCrypto.ServerHandshakeAsync(
-                    (buf, c) => ReceiveIntoAsync(_ws, buf, c),
-                    (mem, c) => _ws.SendAsync(mem, WebSocketMessageType.Binary, true, c).AsTask(),
+                crypto = await VeilCrypto.ServerHandshakeAsync(
+                    (buf, c) => FrameIo.ReceiveBinaryMessageAsync(_link, buf, c),
+                    (mem, c) => _link.SendAsync(mem, true, c).AsTask(),
                     _options.Token,
+                    VeilCrypto.DirectHkdfInfo,
                     token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or InvalidOperationException or CryptographicException)
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or WebSocketException or InvalidOperationException or CryptographicException)
             {
                 _logger.LogDebug(ex, "[{Id}] crypto handshake failed", _sessionId);
-                await SafeCloseAsync(WebSocketCloseStatus.ProtocolError, "hs", ct).ConfigureAwait(false);
+                await SafeCloseAsync(LinkClose.ProtocolError, "hs", ct).ConfigureAwait(false);
                 return;
             }
 
@@ -57,15 +59,15 @@ internal sealed class TunnelSession
             int openPlainLen;
             try
             {
-                openPlainLen = await RecvSealedAsync(_ws, crypto, openBuf, token).ConfigureAwait(false);
+                openPlainLen = await RecvSealedAsync(_link, crypto, openBuf, token).ConfigureAwait(false);
             }
             catch (CryptographicException ex)
             {
                 _logger.LogWarning(ex, "[{Id}] sealed open failed (bad token or tamper)", _sessionId);
-                await SafeCloseAsync(WebSocketCloseStatus.PolicyViolation, "auth", ct).ConfigureAwait(false);
+                await SafeCloseAsync(LinkClose.PolicyViolation, "auth", ct).ConfigureAwait(false);
                 return;
             }
-            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or InvalidOperationException)
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or WebSocketException or InvalidOperationException)
             {
                 _logger.LogDebug(ex, "[{Id}] open frame not received", _sessionId);
                 return;
@@ -73,7 +75,7 @@ internal sealed class TunnelSession
 
             if (openPlainLen < 0)
             {
-                await SafeCloseAsync(WebSocketCloseStatus.NormalClosure, "closed", ct).ConfigureAwait(false);
+                await SafeCloseAsync(LinkClose.NormalClosure, "closed", ct).ConfigureAwait(false);
                 return;
             }
 
@@ -81,7 +83,7 @@ internal sealed class TunnelSession
             {
                 await SendSealedStatusAsync(crypto, Protocol.StatusBadRequest, decodeErr ?? "bad open", ct)
                     .ConfigureAwait(false);
-                await SafeCloseAsync(WebSocketCloseStatus.InvalidPayloadData, "bad open", ct).ConfigureAwait(false);
+                await SafeCloseAsync(LinkClose.InvalidPayloadData, "bad open", ct).ConfigureAwait(false);
                 return;
             }
 
@@ -90,7 +92,7 @@ internal sealed class TunnelSession
             {
                 await SendSealedStatusAsync(crypto, Protocol.StatusBadRequest, "invalid target", ct)
                     .ConfigureAwait(false);
-                await SafeCloseAsync(WebSocketCloseStatus.InvalidPayloadData, "bad target", ct).ConfigureAwait(false);
+                await SafeCloseAsync(LinkClose.InvalidPayloadData, "bad target", ct).ConfigureAwait(false);
                 return;
             }
 
@@ -99,7 +101,7 @@ internal sealed class TunnelSession
                 _logger.LogWarning("[{Id}] rejected target {Target}", _sessionId, targetRaw);
                 await SendSealedStatusAsync(crypto, Protocol.StatusForbidden, "target not allowed", ct)
                     .ConfigureAwait(false);
-                await SafeCloseAsync(WebSocketCloseStatus.PolicyViolation, "forbidden", ct).ConfigureAwait(false);
+                await SafeCloseAsync(LinkClose.PolicyViolation, "forbidden", ct).ConfigureAwait(false);
                 return;
             }
 
@@ -117,7 +119,7 @@ internal sealed class TunnelSession
                 _logger.LogWarning(ex, "[{Id}] TCP connect failed to {Host}:{Port}", _sessionId, host, port);
                 await SendSealedStatusAsync(crypto, Protocol.StatusConnectFailed, "connect failed", ct)
                     .ConfigureAwait(false);
-                await SafeCloseAsync(WebSocketCloseStatus.InternalServerError, "connect failed", ct)
+                await SafeCloseAsync(LinkClose.InternalServerError, "connect failed", ct)
                     .ConfigureAwait(false);
                 return;
             }
@@ -127,14 +129,14 @@ internal sealed class TunnelSession
 
             // 4) Bidirectional encrypted relay
             await using var netStream = tcp.GetStream();
-            var wsToTcp = RelayWebSocketToTcpAsync(_ws, netStream, crypto, sessionCts, token);
-            var tcpToWs = RelayTcpToWebSocketAsync(netStream, _ws, crypto, sessionCts, token);
+            var linkToTcp = RelayLinkToTcpAsync(_link, netStream, crypto, sessionCts, token);
+            var tcpToLink = RelayTcpToLinkAsync(netStream, _link, crypto, sessionCts, token);
 
             try
             {
-                await Task.WhenAny(wsToTcp, tcpToWs).ConfigureAwait(false);
+                await Task.WhenAny(linkToTcp, tcpToLink).ConfigureAwait(false);
                 sessionCts.Cancel();
-                await Task.WhenAll(IgnoreCancel(wsToTcp), IgnoreCancel(tcpToWs)).ConfigureAwait(false);
+                await Task.WhenAll(IgnoreCancel(linkToTcp), IgnoreCancel(tcpToLink)).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -143,7 +145,7 @@ internal sealed class TunnelSession
             finally
             {
                 try { tcp.Close(); } catch { /* ignore */ }
-                await SafeCloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None)
+                await SafeCloseAsync(LinkClose.NormalClosure, "done", CancellationToken.None)
                     .ConfigureAwait(false);
                 _logger.LogInformation("[{Id}] tunnel closed", _sessionId);
             }
@@ -195,8 +197,8 @@ internal sealed class TunnelSession
            || host.Equals("::1", StringComparison.OrdinalIgnoreCase)
            || host.Equals("[::1]", StringComparison.OrdinalIgnoreCase);
 
-    private async Task RelayWebSocketToTcpAsync(
-        WebSocket ws, NetworkStream tcp, SessionCrypto crypto,
+    private async Task RelayLinkToTcpAsync(
+        IFrameLink link, NetworkStream tcp, VeilCrypto crypto,
         CancellationTokenSource sessionCts, CancellationToken ct)
     {
         // Sealed frames are larger than plaintext by nonce+tag.
@@ -204,9 +206,9 @@ internal sealed class TunnelSession
         var plainBuf = new byte[_options.BufferSize];
         try
         {
-            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            while (!ct.IsCancellationRequested && link.IsOpen)
             {
-                var plainLen = await RecvSealedAsync(ws, crypto, sealedBuf, plainBuf, ct).ConfigureAwait(false);
+                var plainLen = await RecvSealedAsync(link, crypto, sealedBuf, plainBuf, ct).ConfigureAwait(false);
                 TouchIdle(sessionCts);
 
                 if (plainLen < 0)
@@ -219,20 +221,20 @@ internal sealed class TunnelSession
             }
         }
         catch (OperationCanceledException) { /* normal */ }
-        catch (Exception ex) when (ex is IOException or WebSocketException or ObjectDisposedException or CryptographicException)
+        catch (Exception ex) when (ex is IOException or WebSocketException or ObjectDisposedException or CryptographicException or InvalidOperationException)
         {
-            _logger.LogDebug(ex, "[{Id}] ws→tcp stopped", _sessionId);
+            _logger.LogDebug(ex, "[{Id}] link→tcp stopped", _sessionId);
         }
     }
 
-    private async Task RelayTcpToWebSocketAsync(
-        NetworkStream tcp, WebSocket ws, SessionCrypto crypto,
+    private async Task RelayTcpToLinkAsync(
+        NetworkStream tcp, IFrameLink link, VeilCrypto crypto,
         CancellationTokenSource sessionCts, CancellationToken ct)
     {
         var buffer = new byte[_options.BufferSize];
         try
         {
-            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            while (!ct.IsCancellationRequested && link.IsOpen)
             {
                 var read = await tcp.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
                 if (read == 0)
@@ -240,29 +242,29 @@ internal sealed class TunnelSession
 
                 TouchIdle(sessionCts);
                 var sealedFrame = crypto.Seal(buffer.AsSpan(0, read));
-                await ws.SendAsync(sealedFrame, WebSocketMessageType.Binary, endOfMessage: true, ct)
+                await link.SendAsync(sealedFrame, endOfMessage: true, ct)
                     .ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) { /* normal */ }
-        catch (Exception ex) when (ex is IOException or WebSocketException or ObjectDisposedException or CryptographicException)
+        catch (Exception ex) when (ex is IOException or WebSocketException or ObjectDisposedException or CryptographicException or InvalidOperationException)
         {
-            _logger.LogDebug(ex, "[{Id}] tcp→ws stopped", _sessionId);
+            _logger.LogDebug(ex, "[{Id}] tcp→link stopped", _sessionId);
         }
     }
 
-    private async Task SendSealedStatusAsync(SessionCrypto crypto, byte status, string message, CancellationToken ct)
+    private async Task SendSealedStatusAsync(VeilCrypto crypto, byte status, string message, CancellationToken ct)
     {
-        if (_ws.State != WebSocketState.Open)
+        if (!_link.IsOpen)
             return;
 
         try
         {
             var payload = Protocol.EncodeStatus(status, message);
             var sealedFrame = crypto.Seal(payload);
-            await _ws.SendAsync(sealedFrame, WebSocketMessageType.Binary, true, ct).ConfigureAwait(false);
+            await _link.SendAsync(sealedFrame, endOfMessage: true, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or CryptographicException)
+        catch (Exception ex) when (ex is IOException or WebSocketException or OperationCanceledException or CryptographicException or InvalidOperationException)
         {
             _logger.LogDebug(ex, "[{Id}] failed to send status", _sessionId);
         }
@@ -276,69 +278,27 @@ internal sealed class TunnelSession
         catch (ObjectDisposedException) { /* session ending */ }
     }
 
-    private async Task SafeCloseAsync(WebSocketCloseStatus status, string description, CancellationToken ct)
-    {
-        if (_ws.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
-            return;
-        try
-        {
-            await _ws.CloseAsync(status, description, ct).ConfigureAwait(false);
-        }
-        catch
-        {
-            try { _ws.Abort(); } catch { /* ignore */ }
-        }
-    }
+    private Task SafeCloseAsync(LinkClose status, string description, CancellationToken ct)
+        => FrameIo.SafeCloseAsync(_link, status, description, ct);
 
-    /// <returns>plaintext length, or -1 on WS close</returns>
-    private static async Task<int> RecvSealedAsync(
-        WebSocket ws, SessionCrypto crypto, byte[] plainDst, CancellationToken ct)
+    /// <returns>plaintext length, or -1 on link close</returns>
+    private static Task<int> RecvSealedAsync(
+        IFrameLink link, VeilCrypto crypto, byte[] plainDst, CancellationToken ct)
     {
         var sealedBuf = new byte[plainDst.Length + 64];
-        return await RecvSealedAsync(ws, crypto, sealedBuf, plainDst, ct).ConfigureAwait(false);
+        return RecvSealedAsync(link, crypto, sealedBuf, plainDst, ct);
     }
 
     private static async Task<int> RecvSealedAsync(
-        WebSocket ws, SessionCrypto crypto, byte[] sealedBuf, byte[] plainDst, CancellationToken ct)
+        IFrameLink link, VeilCrypto crypto, byte[] sealedBuf, byte[] plainDst, CancellationToken ct)
     {
-        var result = await ReceiveFullMessageAsync(ws, sealedBuf, ct).ConfigureAwait(false);
-        if (result.MessageType == WebSocketMessageType.Close)
+        var result = await FrameIo.ReceiveFullMessageAsync(link, sealedBuf, ct).ConfigureAwait(false);
+        if (result.Closed)
             return -1;
-        if (result.MessageType != WebSocketMessageType.Binary || result.Count == 0)
+        if (result.Count == 0)
             return 0;
 
         return crypto.Open(sealedBuf.AsSpan(0, result.Count), plainDst);
-    }
-
-    private static async Task<int> ReceiveIntoAsync(WebSocket ws, byte[] buffer, CancellationToken ct)
-    {
-        var result = await ReceiveFullMessageAsync(ws, buffer, ct).ConfigureAwait(false);
-        if (result.MessageType == WebSocketMessageType.Close)
-            throw new WebSocketException("closed during handshake");
-        if (result.MessageType != WebSocketMessageType.Binary)
-            throw new InvalidOperationException("non-binary handshake frame");
-        return result.Count;
-    }
-
-    private static async Task<WebSocketReceiveResult> ReceiveFullMessageAsync(
-        WebSocket ws, byte[] buffer, CancellationToken ct)
-    {
-        var offset = 0;
-        while (true)
-        {
-            if (offset >= buffer.Length)
-                throw new InvalidOperationException("WebSocket message exceeds buffer.");
-
-            var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer, offset, buffer.Length - offset), ct)
-                .ConfigureAwait(false);
-            offset += result.Count;
-
-            if (result.MessageType == WebSocketMessageType.Close)
-                return new WebSocketReceiveResult(offset, WebSocketMessageType.Close, true, result.CloseStatus, result.CloseStatusDescription);
-
-            if (result.EndOfMessage)
-                return new WebSocketReceiveResult(offset, result.MessageType, true);
-        }
     }
 
     private static async Task IgnoreCancel(Task t)

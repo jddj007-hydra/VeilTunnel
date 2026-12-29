@@ -15,6 +15,10 @@
 2. M6 原生 TCP、TLS 和 QUIC 只在显式配置时监听。统一帧格式和密封帧认证，入口间可混合配对。连接策略只影响数据路径。禁用中继业务的会话必须在 Agent 拨号前达成一致。
 3. M7 候选由本地策略限制。后台可达性检测不拨业务端口，网络状态只指导下一条连接。STUN 成功不表示一定能建立 QUIC。
 4. M8 UDP 目标独立授权，按来源隔离会话，保留报文边界。复用底层连接时保持每个流独立握手与撤权。用真实传输测量端到端性能。
+5. M9 形态 A/B/C 会话统一迁移到 `IFrameLink` 与 `VeilCrypto`，补齐真实站点回落（`FallbackToNextMiddleware` / `FallbackUrl`）与 `/health` 收敛开关，消除非 WebSocket 探测返回 400 的特征。
+6. M10 在标准 HTTPS 443 上新增 HTTP/2 与 HTTP/3 全双工流 `IFrameLink`（标准 `h2` / `h3` ALPN），替代自定义 `veil-relay-1` ALPN，支持同端口 H3 → H2 → WSS 自动降级。
+7. M11 可选 v2 握手协商与帧填充（`None` / `Random` / `Bucket`），配合保活心跳随机抖动和 HTTP 表观伪装，降低包长与时序指纹，同时保持与 v1 互通。
+8. M12 形态 C（`Veil.Edge`）支持受控 `net://` 三层私网 VeilNet，并与现有 WG Mesh 协同形成直连主通道（metric 42）+ HTTPS 443 伪装兜底（metric 500）。
 
 ## 兼容与验证
 
