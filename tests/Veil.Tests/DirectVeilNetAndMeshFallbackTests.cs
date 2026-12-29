@@ -24,8 +24,11 @@ namespace Veil.Tests;
 
 public sealed class DirectVeilNetAndMeshFallbackTests
 {
-    [Fact]
-    public async Task DirectMode_VeilNet_OverH2_ForwardsAllowedPrivateIpv4_AndDropsPublicOrUnlisted()
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(256, 512)]
+    public async Task DirectMode_VeilNet_OverH2_ForwardsAllowedPrivateIpv4_AndDropsPublicOrUnlisted(
+        int clientRate, int serverRate)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         using var cert = HttpStreamTransportTests.CreateLoopbackCert();
@@ -57,6 +60,7 @@ public sealed class DirectVeilNetAndMeshFallbackTests
                 LocalSubnets = ["192.168.121.0/24"],
                 RemoteSubnets = ["192.168.124.0/24"],
                 Mtu = 1120,
+                SendRateKbps = serverRate,
                 RouteMetric = 500
             };
             o.DeviceFactory = (_, _) => Task.FromResult<ServerPacketDevice>(serverDev);
@@ -102,6 +106,7 @@ public sealed class DirectVeilNetAndMeshFallbackTests
                 LocalSubnets = ["192.168.124.0/24"],
                 RemoteSubnets = ["192.168.121.0/24"],
                 Mtu = 1120,
+                SendRateKbps = clientRate,
                 RouteMetric = 500
             },
             DeviceFactory = (_, _) => Task.FromResult<ClientPacketDevice>(clientDev)
@@ -132,6 +137,23 @@ public sealed class DirectVeilNetAndMeshFallbackTests
         serverDev.Inject(replyPkt);
         var clientRecv = await clientDev.NextWrittenAsync(cts.Token);
         Assert.Equal(replyPkt, clientRecv);
+
+        // Fill both directions with maximum-sized padded frames. The packet
+        // identifier changes but neither flow's addresses nor its ports do.
+        var up = BuildIpv4Packet("10.88.0.1", "10.88.0.2", new byte[1100]);
+        var down = BuildIpv4Packet("10.88.0.2", "10.88.0.1", new byte[1100]);
+        for (byte id = 1; id <= 24; id++)
+        {
+            up[5] = down[5] = id;
+            clientDev.Inject(up.ToArray());
+            serverDev.Inject(down.ToArray());
+        }
+        for (byte id = 1; id <= 24; id++)
+        {
+            up[5] = down[5] = id;
+            Assert.Equal(up, await serverDev.NextWrittenAsync(cts.Token));
+            Assert.Equal(down, await clientDev.NextWrittenAsync(cts.Token));
+        }
 
         cts.Cancel();
         try { await runTask; } catch (OperationCanceledException) { }

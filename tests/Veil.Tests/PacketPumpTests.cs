@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using Veil.Client.Core;
@@ -7,6 +8,36 @@ namespace Veil.Tests;
 
 public class PacketPumpTests
 {
+    [Fact]
+    public async Task DatagramPipeBatchesKeepIndependentLengthPrefixes()
+    {
+        using var pipe = new MemoryStream();
+        using var writer = new QuicDatagramLink.DatagramBatch(pipe);
+        var packets = new[] { new byte[20], new byte[1150], new byte[1150], new byte[1120] };
+        for (int i = 0; i < packets.Length; i++)
+        {
+            packets[i].AsSpan().Fill((byte)i);
+            writer.Append(packets[i]);
+        }
+        Assert.Throws<IOException>(() => writer.Append(new byte[1150]));
+        Assert.Equal(0, pipe.Length);
+        await writer.SendAsync(default);
+        Assert.Throws<IOException>(() => writer.Append(new byte[19]));
+        Assert.Throws<IOException>(() => writer.Append(new byte[1151]));
+        writer.Append(packets[0]);
+        await writer.SendAsync(default);
+        pipe.Position = 0;
+        var prefix = new byte[2];
+        foreach (var p in packets.Append(packets[0]))
+        {
+            pipe.ReadExactly(prefix);
+            var actual = new byte[BinaryPrimitives.ReadUInt16BigEndian(prefix)];
+            pipe.ReadExactly(actual);
+            Assert.Equal(p, actual);
+        }
+        Assert.Equal(pipe.Length, pipe.Position);
+    }
+
     private sealed class Device(bool idle) : IPacketDevice
     {
         private int _reads, _writes;
@@ -114,10 +145,11 @@ public class PacketPumpTests
         foreach (var b in held) Assert.False(b.AsSpan().ContainsAnyExcept((byte)0));
     }
 
-    private sealed class BurstDevice : IPacketDevice
+    private sealed class BurstDevice(bool multipleFlows) : IPacketDevice
     {
         private int _reads;
         public TaskCompletionSource BurstSent { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resumed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ManualResetEventSlim Resume { get; } = new(false);
 
         public int Read(byte[] packet, CancellationToken ct)
@@ -129,11 +161,14 @@ public class PacketPumpTests
             }
             if (_reads > 17)
             {
+                Resumed.TrySetResult();
                 ct.WaitHandle.WaitOne();
                 ct.ThrowIfCancellationRequested();
             }
             Convert.FromHexString("450000140000000040010000c0a80102c0a80203").CopyTo(packet, 0);
             packet[5] = (byte)_reads; // IPv4 identification
+            // Try one second flow before the queue fills, another during overflow.
+            if (multipleFlows && _reads is 6 or 16) packet[15] = (byte)(_reads + 3);
             return 20;
         }
 
@@ -143,19 +178,33 @@ public class PacketPumpTests
 
     private sealed class PausableStream(Socket socket) : NetworkStream(socket, ownsSocket: false)
     {
+        private int _sent;
         public Task Ready { get; set; } = Task.CompletedTask;
+        public Task? AfterEight { get; set; }
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
         {
             await Ready.WaitAsync(ct);
             await base.WriteAsync(buffer, ct);
+            if (AfterEight == null) return;
+            // The peer can see the entire burst before our final write
+            // completes. Hold that write until the next packet was queued.
+            while (buffer.Length > 0)
+            {
+                int size = BinaryPrimitives.ReadInt32BigEndian(buffer.Span);
+                buffer = buffer[(4 + size)..];
+                _sent++;
+            }
+            if (_sent == 8) await AfterEight.WaitAsync(ct);
         }
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task StalledRelayDropsOnlyOverflowAndPreservesOrderAfterRecovery(bool optIn)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StalledRelayDropsOnlyOverflowAndPreservesOrderAfterRecovery(bool optIn, bool multipleFlows)
     {
         using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = timer.Token;
@@ -170,7 +219,7 @@ public class PacketPumpTests
         var keys = await HandshakeAsync(client, server, ct);
         using var tx = keys.Tx;
         using var rx = keys.Rx;
-        using var device = new BurstDevice();
+        using var device = new BurstDevice(multipleFlows);
         await using var path = new QuicPath();
         var options = VeilNetTests.Config();
         options.SendQueueCapacity = 8;
@@ -178,6 +227,7 @@ public class PacketPumpTests
         string summary = "";
         // Keep the first send pending until the reader has handled all 16 packets.
         stream.Ready = device.BurstSent.Task;
+        stream.AfterEight = device.Resumed.Task;
         var run = PacketPump.RunAsync(device, new VeilNetPlan(options), client, path, tx, ct,
             s => summary = s, PacketPump.RelayProbeInterval);
         var frame = new byte[256];
@@ -199,6 +249,7 @@ public class PacketPumpTests
         }
         Assert.Contains("txPackets=9 ", summary);
         Assert.Contains("queueFull=8 ", summary);
+        Assert.Contains("flowReplaced=0 ", summary);
         Assert.Contains($"queueWaits={(optIn ? 1 : 0)} queueResumed=0 readBuffers=9", summary);
     }
 

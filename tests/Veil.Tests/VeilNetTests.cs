@@ -127,6 +127,29 @@ public class VeilNetTests
     }
 
     [Fact]
+    public void SendRateDoesNotChangeTheRouteContract()
+    {
+        var cfg = Config();
+        cfg.DynamicRoutes = true;
+        var original = new VeilNetPlan(cfg);
+        Assert.Equal(0, original.SendRateKbps);
+        foreach (var invalid in new[] { -1, 1, 63, 10_000_001 })
+        {
+            cfg.SendRateKbps = invalid;
+            Assert.Throws<ArgumentException>(() => new VeilNetPlan(cfg));
+        }
+        var hello = $"routes/1|{cfg.Mtu}|{cfg.Peer}|{cfg.Address}|";
+        foreach (var rate in new[] { 0, 64, 24000, 10_000_000 })
+        {
+            cfg.SendRateKbps = rate;
+            var plan = new VeilNetPlan(cfg);
+            Assert.Equal(original.Announcement, plan.Announcement);
+            Assert.Equal(original.Contract, plan.Contract);
+            Assert.Equal(rate, Assert.IsType<VeilNetPlan>(plan.Negotiate(hello)).SendRateKbps);
+        }
+    }
+
+    [Fact]
     public void QueueBudgetIsBoundedAndLocalAcrossNegotiation()
     {
         var cfg = Config();

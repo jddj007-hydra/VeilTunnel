@@ -95,17 +95,27 @@ internal sealed class LinuxTun : IPacketDevice
         while (true)
         {
             stop.ThrowIfCancellationRequested();
-            int ready = poll(ref fd, 1, 100);
-            if (ready == 0) continue;
-            if (ready > 0)
-            {
-                if ((fd.Returned & 1) == 0) throw new IOException("TUN disconnected");
-                int n = (int)read(_fd, buffer, (nuint)buffer.Length);
-                if (n > 0) return n;
-                if (n == 0) throw new EndOfStreamException();
-            }
+            // Drain bursts directly. The descriptor is nonblocking, so only
+            // an empty TUN queue needs a cancellable readiness wait.
+            int n = (int)read(_fd, buffer, (nuint)buffer.Length);
+            if (n > 0) return n;
+            if (n == 0) throw new EndOfStreamException();
             int error = Marshal.GetLastPInvokeError();
-            if (error is not (4 or 11)) throw new Win32Exception(error);
+            if (error == 4) continue;
+            if (error != 11) throw new Win32Exception(error);
+            while (true)
+            {
+                stop.ThrowIfCancellationRequested();
+                int ready = poll(ref fd, 1, 100);
+                if (ready > 0)
+                {
+                    if ((fd.Returned & 1) == 0) throw new IOException("TUN disconnected");
+                    break;
+                }
+                if (ready == 0) continue;
+                error = Marshal.GetLastPInvokeError();
+                if (error is not (4 or 11)) throw new Win32Exception(error);
+            }
         }
     }
 

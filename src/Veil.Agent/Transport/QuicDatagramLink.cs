@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
 
 #if VEIL_CLIENT_CORE
 namespace Veil.Client.Core;
@@ -10,14 +11,15 @@ namespace Veil.Core;
 
 // Only used by the IP pump. The helper terminates a pinned, ticket-authenticated
 // QUIC connection. No reusable key or ticket appears on the command line.
-internal sealed class QuicDatagramLink : IFrameLink
+internal sealed class QuicDatagramLink : IQuicPacketLink
 {
     private static readonly string ProgramPath = Path.Combine(AppContext.BaseDirectory,
         OperatingSystem.IsWindows() ? "veil-dgram.exe" : "veil-dgram");
     internal static bool Available => InterfaceCommand.Executable(ProgramPath);
     private readonly Process _child;
     private readonly Stream _input, _output;
-    private readonly byte[] _read = new byte[2], _write = new byte[1152];
+    private readonly byte[] _read = new byte[2];
+    private readonly DatagramBatch _outgoing;
     private int _disposed;
     public bool IsOpen => _disposed == 0 && !_child.HasExited;
     public string? CloseStatusDescription => null;
@@ -33,7 +35,9 @@ internal sealed class QuicDatagramLink : IFrameLink
         };
         _child = Process.Start(start) ?? throw new IOException("Cannot start veil-dgram");
         _input = _child.StandardInput.BaseStream;
-        _output = _child.StandardOutput.BaseStream;
+        _outgoing = new DatagramBatch(_input);
+        // Read the length and payload together when the pipe has both.
+        _output = new BufferedStream(_child.StandardOutput.BaseStream, 16 * 1024);
     }
 
     internal async Task<(int Port, byte[] Pin)> ListenAsync(byte[] ticket, CancellationToken ct)
@@ -58,12 +62,42 @@ internal sealed class QuicDatagramLink : IFrameLink
         if (ack[0] != 1) throw new IOException("DATAGRAM was not confirmed");
     }
 
-    public async ValueTask SendAsync(ReadOnlyMemory<byte> bytes, bool endOfMessage, CancellationToken ct)
+    // This batches only the pipe write. Each IP packet has its own length
+    // and is passed to QUIC as a separate, unordered datagram.
+    internal sealed class DatagramBatch(Stream pipe) : IDisposable
     {
-        if (!endOfMessage || bytes.Length is < 20 or > 1150) throw new IOException("Invalid IP size");
-        BinaryPrimitives.WriteUInt16BigEndian(_write, (ushort)bytes.Length);
-        bytes.CopyTo(_write.AsMemory(2));
-        await _input.WriteAsync(_write.AsMemory(0, bytes.Length + 2), ct);
+        private readonly byte[] _write = new byte[4096];
+        private int _size;
+        private int Available => _write.Length - _size - 2;
+
+        internal int Append(ReadOnlySpan<byte> packet)
+        {
+            if (packet.Length is < 20 or > 1150 || packet.Length > Available)
+                throw new IOException("Invalid IP size");
+            BinaryPrimitives.WriteUInt16BigEndian(_write.AsSpan(_size), (ushort)packet.Length);
+            packet.CopyTo(_write.AsSpan(_size + 2));
+            _size += packet.Length + 2;
+            return Available;
+        }
+
+        internal ValueTask SendAsync(CancellationToken ct)
+        {
+            var bytes = _write.AsMemory(0, _size);
+            _size = 0;
+            return pipe.WriteAsync(bytes, ct);
+        }
+
+        public void Dispose() => CryptographicOperations.ZeroMemory(_write);
+    }
+
+    int IQuicPacketLink.AppendPacket(ReadOnlySpan<byte> packet) => _outgoing.Append(packet);
+    ValueTask IQuicPacketLink.SendPacketsAsync(CancellationToken ct) => _outgoing.SendAsync(ct);
+
+    public ValueTask SendAsync(ReadOnlyMemory<byte> bytes, bool endOfMessage, CancellationToken ct)
+    {
+        if (!endOfMessage) throw new IOException("Invalid IP size");
+        _outgoing.Append(bytes.Span);
+        return _outgoing.SendAsync(ct);
     }
 
     public async ValueTask<FramePart> ReceiveAsync(Memory<byte> buffer, CancellationToken ct)
@@ -88,6 +122,6 @@ internal sealed class QuicDatagramLink : IFrameLink
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         Abort();
         try { await _child.WaitForExitAsync(); }
-        finally { _input.Dispose(); _output.Dispose(); _child.Dispose(); }
+        finally { _outgoing.Dispose(); _input.Dispose(); _output.Dispose(); _child.Dispose(); }
     }
 }

@@ -39,6 +39,7 @@ jobs:
           export VEIL_BENCHMARK="$RUNNER_TEMP/transport.log"
           export VEIL_REQUIRE_DGRAM=1
           mkdir -p tests/Veil.Tests/bin/Release/net10.0
+          go test -C tools/veil-dgram -mod=readonly ./...
           (cd tools/veil-dgram && go build -mod=readonly -o /tmp/veil-dgram .)
           cp /tmp/veil-dgram tests/Veil.Tests/bin/Release/net10.0/
           dotnet test Veil.sln -c Release

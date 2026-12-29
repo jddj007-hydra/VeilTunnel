@@ -26,21 +26,67 @@ internal sealed class StreamLink(
     private const uint More = 0x80000000;
     private const int Limit = 1024 * 1024;
     private readonly byte[] _header = new byte[4];
+    private byte[]? _readAhead;
+    private ReadOnlyMemory<byte> _pending;
     private int _remaining, _readTotal, _writeTotal, _disposed;
     private bool _more;
     public bool IsOpen { get; private set; } = true;
     public string? CloseStatusDescription => null;
     public LinkClose? CloseStatus { get; private set; }
 
+    // Only read ahead in the packet data phase. One ordinary read returns
+    // whatever is ready, even if that is only part of a header.
+    internal void EnableReadAhead() => _readAhead ??= new byte[16 * 1024];
+
+    private int Take(Span<byte> destination)
+    {
+        int n = Math.Min(destination.Length, _pending.Length);
+        _pending.Span[..n].CopyTo(destination);
+        _pending = _pending[n..];
+        return n;
+    }
+
+    internal sealed class MessageBatch(StreamLink link)
+    {
+        private readonly byte[] _storage = new byte[16 * 1024];
+        private int _size;
+        internal int Available => _storage.Length - _size - 4;
+        internal Span<byte> Payload => _storage.AsSpan(_size + 4);
+
+        internal void Commit(int length)
+        {
+            if (length <= 0 || length > Available || link._writeTotal != 0)
+                throw new IOException("Invalid packet batch");
+            BinaryPrimitives.WriteUInt32BigEndian(_storage.AsSpan(_size), (uint)length);
+            _size += length + 4;
+        }
+
+        internal ValueTask SendAsync(CancellationToken ct)
+        {
+            var bytes = _storage.AsMemory(0, _size);
+            _size = 0;
+            return link.WriteAsync(bytes, ct);
+        }
+    }
+
     public async ValueTask<FramePart> ReceiveAsync(Memory<byte> buffer, CancellationToken ct)
     {
         if (buffer.IsEmpty) throw new ArgumentException("Empty read buffer");
+        ct.ThrowIfCancellationRequested(); // buffered frames may need no stream reads
         if (_remaining == 0)
         {
-            int n = await readStream.ReadAsync(_header, ct);
+            int n;
+            if (_readAhead == null)
+                n = await readStream.ReadAsync(_header, ct);
+            else
+            {
+                if (_pending.IsEmpty)
+                    _pending = _readAhead.AsMemory(0, await readStream.ReadAsync(_readAhead, ct));
+                n = Take(_header);
+            }
             if (n == 0 && !_more) { IsOpen = false; return FramePart.Eof; }
             if (n == 0) throw new EndOfStreamException();
-            await readStream.ReadExactlyAsync(_header.AsMemory(n), ct);
+            if (n < 4) await readStream.ReadExactlyAsync(_header.AsMemory(n), ct);
             uint header = BinaryPrimitives.ReadUInt32BigEndian(_header);
             _more = (header & More) != 0;
             _remaining = (int)(header & ~More);
@@ -49,7 +95,8 @@ internal sealed class StreamLink(
             _readTotal += _remaining;
         }
         int size = Math.Min(buffer.Length, _remaining);
-        await readStream.ReadExactlyAsync(buffer[..size], ct);
+        int buffered = _pending.IsEmpty ? 0 : Take(buffer.Span[..size]);
+        if (buffered < size) await readStream.ReadExactlyAsync(buffer[buffered..size], ct);
         _remaining -= size;
         bool end = _remaining == 0 && !_more;
         if (end) _readTotal = 0;
@@ -66,11 +113,15 @@ internal sealed class StreamLink(
         {
             BinaryPrimitives.WriteUInt32BigEndian(buf, (uint)bytes.Length | (endOfMessage ? 0 : More));
             bytes.CopyTo(buf.AsMemory(4));
-            await writeStream.WriteAsync(buf.AsMemory(0, bytes.Length + 4), ct);
-            if (flushOnSend)
-                await writeStream.FlushAsync(ct);
+            await WriteAsync(buf.AsMemory(0, bytes.Length + 4), ct);
         }
         finally { ArrayPool<byte>.Shared.Return(buf); }
+    }
+
+    private async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken ct)
+    {
+        await writeStream.WriteAsync(bytes, ct);
+        if (flushOnSend) await writeStream.FlushAsync(ct);
     }
 
     public Task CloseAsync(LinkClose status, string reason, CancellationToken ct)

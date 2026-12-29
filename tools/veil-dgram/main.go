@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -146,23 +147,37 @@ func authenticate(ctx context.Context, c *quic.Conn, server bool, ticket [32]byt
 	return nil
 }
 
-func send(c *quic.Conn, r io.Reader) error {
-	var header [2]byte
+type datagramSender interface {
+	SendDatagram([]byte) error
+}
+
+func send(c datagramSender, r io.Reader) error {
+	// A pipe read can contain several complete messages. Don't wait for a
+	// batch to fill. quic-go copies p before returning from SendDatagram.
+	input := bufio.NewReaderSize(r, 4096)
 	for {
-		if _, err := io.ReadFull(r, header[:]); err != nil {
+		header, err := input.Peek(2)
+		if err != nil {
+			if err == io.EOF && len(header) != 0 {
+				return io.ErrUnexpectedEOF
+			}
 			return err
 		}
-		n := binary.BigEndian.Uint16(header[:])
+		n := int(binary.BigEndian.Uint16(header))
 		if n < 20 || n > maxPacket {
 			return errors.New("invalid IP packet size")
 		}
-		packet := make([]byte, n)
-		if _, err := io.ReadFull(r, packet); err != nil {
+		frame, err := input.Peek(n + 2)
+		if err != nil {
+			if err == io.EOF {
+				return io.ErrUnexpectedEOF
+			}
 			return err
 		}
-		if err := c.SendDatagram(packet); err != nil {
+		if err := c.SendDatagram(frame[2:]); err != nil {
 			return err
 		}
+		input.Discard(n + 2) // the complete frame is buffered
 	}
 }
 
