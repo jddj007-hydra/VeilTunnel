@@ -209,7 +209,9 @@ public sealed class AgentWorker : BackgroundService
         {
             // config reload or heartbeat timeout
         }
-        catch (Exception ex) when (ex is PlatformNotSupportedException or System.Net.Sockets.SocketException or WebSocketException or System.Security.Authentication.AuthenticationException or IOException or CryptographicException or InvalidOperationException)
+        catch (Exception ex) when (ex is PlatformNotSupportedException or System.Net.Sockets.SocketException
+            or WebSocketException or HttpRequestException or System.Security.Authentication.AuthenticationException
+            or IOException or CryptographicException or InvalidOperationException)
         {
             _logger.LogWarning("Control connection lost: {Msg}", RootMessage(ex));
         }

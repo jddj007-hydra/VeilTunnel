@@ -110,13 +110,16 @@ public sealed class HttpStreamTransportTests
         try { await runTask; } catch (OperationCanceledException) { }
     }
 
-    [Fact]
-    public async Task RelayMode_H2_EndToEnd_AgentAndClient_Multiplex()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RelayMode_H2_EndToEnd_AgentAndClient_Multiplex(bool closeFirstConnection)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var cert = CreateLoopbackCert();
         using var echo = new TcpEchoServer();
         var echoPort = echo.Start(cts.Token);
+        var connections = 0;
 
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
@@ -125,6 +128,17 @@ public sealed class HttpStreamTransportTests
             k.Listen(IPAddress.Loopback, 0, lo =>
             {
                 lo.Protocols = HttpProtocols.Http1AndHttp2;
+                if (closeFirstConnection)
+                {
+                    // Simulate a relay restart before TLS is ready, without racing a port rebind.
+                    lo.Use(next => connection =>
+                    {
+                        if (Interlocked.Increment(ref connections) > 1)
+                            return next(connection);
+                        connection.Abort();
+                        return Task.CompletedTask;
+                    });
+                }
                 lo.UseHttps(cert);
             });
         });
@@ -164,18 +178,28 @@ public sealed class HttpStreamTransportTests
             Token = "h2-site-secret",
             AllowedTargets = [$"127.0.0.1:{echoPort}"],
             Insecure = true,
+            ReconnectInitialDelay = TimeSpan.FromMilliseconds(100),
             HeartbeatInterval = TimeSpan.FromSeconds(5),
             HeartbeatTimeout = TimeSpan.FromSeconds(5)
         });
-        var agent = new AgentWorker(agentMonitor, NullLogger<AgentWorker>.Instance);
+        using var agent = new AgentWorker(agentMonitor, NullLogger<AgentWorker>.Instance);
         await agent.StartAsync(cts.Token);
 
         try
         {
             var deadline = DateTime.UtcNow.AddSeconds(10);
             while (registry.OnlineAgentCount < 1 && DateTime.UtcNow < deadline)
+            {
+                if (agent.ExecuteTask is { IsCompleted: true } worker)
+                {
+                    await worker;
+                    Assert.Fail("Agent stopped before registering with the relay");
+                }
                 await Task.Delay(50, cts.Token);
+            }
             Assert.Equal(1, registry.OnlineAgentCount);
+            if (closeFirstConnection)
+                Assert.True(Volatile.Read(ref connections) >= 2);
 
             var client = new TunnelClient(new ClientOptions
             {
