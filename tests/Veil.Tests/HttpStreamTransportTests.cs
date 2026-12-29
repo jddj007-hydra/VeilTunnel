@@ -301,8 +301,10 @@ public sealed class HttpStreamTransportTests
     }
 
 #pragma warning disable CA2252, CA1416
-    [Fact]
-    public async Task RelayMode_H3_EndToEnd_WhenQuicSupported()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RelayMode_H3_EndToEnd_WhenQuicSupported(bool startLate)
     {
         if (!QuicListener.IsSupported || !QuicConnection.IsSupported)
         {
@@ -316,11 +318,22 @@ public sealed class HttpStreamTransportTests
         using var echo = new TcpEchoServer();
         var echoPort = echo.Start(cts.Token);
 
+        var listenPort = 0;
+        if (startLate)
+        {
+            // Fail a real QUIC dial before Kestrel is listening on this loopback authority.
+            using (var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+                listenPort = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+            var unavailable = new Uri($"h3://127.0.0.1:{listenPort}/api/v1/stream");
+            await using var first = new ClientOutboundLink(insecure: true);
+            await Assert.ThrowsAsync<HttpRequestException>(() => first.ConnectAsync(unavailable, cts.Token));
+        }
+
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k =>
         {
-            k.Listen(IPAddress.Loopback, 0, lo =>
+            k.Listen(IPAddress.Loopback, listenPort, lo =>
             {
                 // Kestrel does not support dynamic port 0 across TCP+QUIC simultaneously.
                 lo.Protocols = HttpProtocols.Http3;
@@ -340,7 +353,15 @@ public sealed class HttpStreamTransportTests
         await app.StartAsync(cts.Token);
 
         var port = GetPort(app);
+        if (startLate) Assert.Equal(listenPort, port);
         var h3Uri = new Uri($"h3://127.0.0.1:{port}/api/v1/stream");
+
+        if (startLate)
+        {
+            await using var cancelled = new ClientOutboundLink(insecure: true);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => cancelled.ConnectAsync(h3Uri, new CancellationToken(canceled: true)));
+        }
 
         await using var owner = new ClientOutboundLink(insecure: true);
         var link = await owner.ConnectAsync(h3Uri, cts.Token);
@@ -360,6 +381,12 @@ public sealed class HttpStreamTransportTests
         var statusLen = crypto.Open(sealedBuf.AsSpan(0, statusFrame.Count), plainBuf);
         Assert.True(Veil.Client.Core.RelayProtocol.TryDecodeStatus(plainBuf.AsSpan(0, statusLen), out var status, out _));
         Assert.Equal(Veil.Client.Core.RelayProtocol.StatusOk, status);
+
+        var payload = Encoding.UTF8.GetBytes("h3-echo");
+        await link.SendAsync(crypto.Seal(payload), true, cts.Token);
+        var echoFrame = await Veil.Client.Core.FrameIo.ReceiveFullMessageAsync(link, sealedBuf, cts.Token);
+        var echoLen = crypto.Open(sealedBuf.AsSpan(0, echoFrame.Count), plainBuf);
+        Assert.Equal(payload, plainBuf.AsSpan(0, echoLen).ToArray());
     }
 #pragma warning restore CA2252, CA1416
 

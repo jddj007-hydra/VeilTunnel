@@ -21,8 +21,11 @@ internal static class HttpStreamLink
 
     private static readonly ConcurrentDictionary<bool, HttpMessageInvoker> Invokers = new();
 
-    private static HttpMessageInvoker GetInvoker(bool insecure) =>
-        Invokers.GetOrAdd(insecure, static allowInsecure =>
+    private static HttpMessageInvoker GetInvoker(bool insecure, bool dedicated)
+    {
+        return dedicated ? Create(insecure) : Invokers.GetOrAdd(insecure, Create);
+
+        static HttpMessageInvoker Create(bool allowInsecure)
         {
             var handler = new SocketsHttpHandler
             {
@@ -43,7 +46,8 @@ internal static class HttpStreamLink
                 };
             }
             return new HttpMessageInvoker(handler, disposeHandler: true);
-        });
+        }
+    }
 
     internal static async Task<(IFrameLink Link, string Transport)> DialAsync(
         Uri uri,
@@ -59,7 +63,23 @@ internal static class HttpStreamLink
             return (await DialSingleAsync(ToHttpsUri(uri), HttpVersion.Version20, insecure, contentType, customHeaders, ct).ConfigureAwait(false), "h2");
 
         if (uri.Scheme == "h3")
-            return (await DialSingleAsync(ToHttpsUri(uri), HttpVersion.Version30, insecure, contentType, customHeaders, ct).ConfigureAwait(false), "h3");
+        {
+            ct.ThrowIfCancellationRequested();
+            var target = ToHttpsUri(uri);
+            try
+            {
+                return (await DialSingleAsync(target, HttpVersion.Version30, insecure, contentType, customHeaders, ct).ConfigureAwait(false), "h3");
+            }
+            catch (HttpRequestException ex) when (!ct.IsCancellationRequested &&
+                ex.HttpRequestError == HttpRequestError.VersionNegotiationError &&
+                ex.InnerException is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError })
+            {
+                // SocketsHttpHandler can reject the authority for ten minutes after a failed dial.
+                // Retry only this pre-request failure. Keep active streams on the shared pool.
+                return (await DialSingleAsync(target, HttpVersion.Version30, insecure, contentType, customHeaders, ct,
+                    dedicated: true).ConfigureAwait(false), "h3");
+            }
+        }
 
         // Auto mode for https:// — try h3 (fast budget) → h2 → wss on the same origin and path.
         var httpsUri = ToHttpsUri(uri);
@@ -129,12 +149,12 @@ internal static class HttpStreamLink
         bool insecure,
         string contentType,
         IReadOnlyDictionary<string, string>? customHeaders,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool dedicated = false)
     {
         if (version == HttpVersion.Version30 && !QuicConnection.IsSupported)
             throw new PlatformNotSupportedException("HTTP/3 (QUIC) is unavailable on this platform.");
 
-        var invoker = GetInvoker(insecure);
         var duplex = new DuplexStreamContent(contentType);
         var request = new HttpRequestMessage(HttpMethod.Post, httpsUri)
         {
@@ -148,7 +168,21 @@ internal static class HttpStreamLink
                 request.Headers.TryAddWithoutValidation(k, v);
         }
 
+        var invoker = GetInvoker(insecure, dedicated);
         HttpResponseMessage? response = null;
+
+        void Release(Stream? responseStream)
+        {
+            duplex.Complete();
+            try { responseStream?.Dispose(); } catch { }
+            try { response?.Dispose(); }
+            finally
+            {
+                request.Dispose();
+                if (dedicated) invoker.Dispose();
+            }
+        }
+
         try
         {
             response = await invoker.SendAsync(request, ct).ConfigureAwait(false);
@@ -173,21 +207,16 @@ internal static class HttpStreamLink
                 respStream,
                 reqStream,
                 flushOnSend: true,
-                release: async () =>
+                release: () =>
                 {
-                    duplex.Complete();
-                    try { respStream.Dispose(); } catch { }
-                    response.Dispose();
-                    request.Dispose();
-                    await Task.CompletedTask;
+                    Release(respStream);
+                    return ValueTask.CompletedTask;
                 },
                 disposeStreams: false);
         }
         catch
         {
-            duplex.Complete();
-            response?.Dispose();
-            request.Dispose();
+            Release(null);
             throw;
         }
     }
