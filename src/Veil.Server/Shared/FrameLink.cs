@@ -49,8 +49,17 @@ internal sealed class WebSocketLink(WebSocket socket) : IFrameLink
     public ValueTask DisposeAsync() { socket.Dispose(); return ValueTask.CompletedTask; }
 }
 
-internal sealed class OutboundLink(bool insecure) : IAsyncDisposable
+internal sealed class OutboundLink(
+    bool insecure,
+    string? streamContentType = null,
+    IReadOnlyDictionary<string, string>? customHeaders = null) : IAsyncDisposable
 {
+    private readonly string _contentType = string.IsNullOrWhiteSpace(streamContentType)
+        ? TrafficProfile.DefaultContentType
+        : streamContentType.Trim();
+    private readonly IReadOnlyDictionary<string, string>? _headers =
+        TrafficProfile.FilterCustomHeaders(customHeaders);
+
     public IFrameLink? Link { get; private set; }
     public string? NegotiatedTransport { get; private set; }
 
@@ -61,12 +70,14 @@ internal sealed class OutboundLink(bool insecure) : IAsyncDisposable
         if (uri.Scheme is "ws" or "wss")
         {
             NegotiatedTransport = uri.Scheme;
-            return Link = await DialWebSocketAsync(uri, insecure, ct).ConfigureAwait(false);
+            return Link = await DialWebSocketAsync(uri, insecure, _headers, ct).ConfigureAwait(false);
         }
 
         if (RelayPolicy.IsHttpStream(uri))
         {
-            var (httpLink, transport) = await HttpStreamLink.DialAsync(uri, insecure, ct).ConfigureAwait(false);
+            var (httpLink, transport) = await HttpStreamLink
+                .DialAsync(uri, insecure, _contentType, _headers, ct)
+                .ConfigureAwait(false);
             NegotiatedTransport = transport;
             return Link = httpLink;
         }
@@ -75,11 +86,20 @@ internal sealed class OutboundLink(bool insecure) : IAsyncDisposable
         return Link = await StreamLink.DialAsync(uri, insecure, ct).ConfigureAwait(false);
     }
 
-    internal static async Task<IFrameLink> DialWebSocketAsync(Uri uri, bool insecure, CancellationToken ct)
+    internal static async Task<IFrameLink> DialWebSocketAsync(
+        Uri uri,
+        bool insecure,
+        IReadOnlyDictionary<string, string>? customHeaders,
+        CancellationToken ct)
     {
         var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
         if (insecure) socket.Options.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
+        if (customHeaders is not null)
+        {
+            foreach (var (k, v) in customHeaders)
+                socket.Options.SetRequestHeader(k, v);
+        }
         try
         {
             await socket.ConnectAsync(uri, ct).ConfigureAwait(false);

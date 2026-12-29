@@ -1,3 +1,5 @@
+using Veil.Core;
+
 namespace Veil.Server.Relay;
 
 /// <summary>
@@ -64,6 +66,17 @@ public sealed class VeilRelayOptions
     /// Veil.Relay transparently forwards non-tunnel HTTP requests.
     /// </summary>
     public string? FallbackUrl { get; set; }
+
+    /// <summary>
+    /// Preferred v2 handshake/frame padding mode ("none", "random", or "bucket") for relay control channels.
+    /// v1 clients and agents continue to work unpadded.
+    /// </summary>
+    public string Padding { get; set; } = "none";
+
+    /// <summary>
+    /// Expected Content-Type media type for HTTP/2 and HTTP/3 full-duplex tunnel POST streams.
+    /// </summary>
+    public string StreamContentType { get; set; } = TrafficProfile.DefaultContentType;
 
     /// <summary>Registered customer/remote sites that agents may authenticate as.</summary>
     public List<RelaySiteOptions> Sites { get; set; } = [];

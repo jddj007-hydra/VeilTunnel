@@ -70,9 +70,12 @@ internal sealed partial class TunnelClient
     /// E2E handshake → sealed Open → status. Verifies reachability, TLS, token, agent online
     /// state (in Relay mode), and that the target host can reach <c>remote</c>.
     /// </summary>
+    private OutboundLink NewOutboundLink() =>
+        new(_opt.Insecure, _opt.StreamContentType, _opt.CustomHeaders);
+
     public async Task<ProbeResult> ProbeAsync(CancellationToken ct)
     {
-        await using var owner = new OutboundLink(_opt.Insecure);
+        await using var owner = NewOutboundLink();
         IFrameLink ws;
         try
         {
@@ -177,7 +180,7 @@ internal sealed partial class TunnelClient
             if (!QuicPath.Supported) return;
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(15));
-            await using var owner = new OutboundLink(_opt.Insecure);
+            await using var owner = NewOutboundLink();
             await using var path = new QuicPath();
             var attempted = _routes.Current;
             try
@@ -204,7 +207,7 @@ internal sealed partial class TunnelClient
             {
                 appCt.ThrowIfCancellationRequested();
 
-                await using var owner = new OutboundLink(_opt.Insecure);
+                await using var owner = NewOutboundLink();
                 IFrameLink ws;
                 await using var path = new QuicPath();
                 VeilCrypto? crypto = null;
@@ -307,7 +310,8 @@ internal sealed partial class TunnelClient
                 (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                 token: string.Empty,
                 hkdfInfo: VeilCrypto.RelayHkdfInfo,
-                ct).ConfigureAwait(false);
+                ct,
+                paddingMode: _opt.Padding).ConfigureAwait(false);
 
             using (var relayChannel = new SealedChannel(ws, relayCrypto, maxPlaintextBytes: 16 * 1024))
             {
@@ -368,7 +372,8 @@ internal sealed partial class TunnelClient
                 (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                 token: e2eToken,
                 hkdfInfo: VeilCrypto.DirectHkdfInfo,
-                ct).ConfigureAwait(false);
+                ct,
+                paddingMode: _opt.Padding).ConfigureAwait(false);
 
             var strict = !health && _opt.IsRelayMode && (_routes.Strict || probe);
             var tryDirect = path != null && _opt.IsRelayMode &&
@@ -484,7 +489,7 @@ internal sealed partial class TunnelClient
 
     private async Task PumpTcpToFramesAsync(NetworkStream tcp, IFrameLink ws, VeilCrypto crypto, CancellationToken ct)
     {
-        var buffer = new byte[_opt.BufferSize];
+        var buffer = new byte[Math.Min(_opt.BufferSize, crypto.IsPaddedV2 ? ushort.MaxValue : _opt.BufferSize)];
         try
         {
             while (!ct.IsCancellationRequested && ws.IsOpen)
@@ -505,7 +510,7 @@ internal sealed partial class TunnelClient
     private async Task PumpFramesToTcpAsync(IFrameLink ws, NetworkStream tcp, VeilCrypto crypto, CancellationToken ct)
     {
         var recvCap = Math.Max(_opt.BufferSize, 64 * 1024);
-        var sealedBuf = new byte[recvCap + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
+        var sealedBuf = new byte[recvCap + VeilCrypto.MaxFrameOverhead + 64];
         var plainBuf = new byte[recvCap];
         try
         {
@@ -540,7 +545,7 @@ internal sealed partial class TunnelClient
     private static async Task<int> RecvSealedAsync(
         IFrameLink ws, VeilCrypto crypto, byte[] plainDst, CancellationToken ct)
     {
-        var sealedBuf = new byte[plainDst.Length + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
+        var sealedBuf = new byte[plainDst.Length + VeilCrypto.MaxFrameOverhead + 64];
         var result = await FrameIo.ReceiveFullMessageAsync(ws, sealedBuf, ct).ConfigureAwait(false);
         if (result.Closed)
             return -1;

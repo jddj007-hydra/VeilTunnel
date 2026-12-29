@@ -22,7 +22,7 @@ internal sealed class SealedChannel : IDisposable
     {
         _link = ws;
         _crypto = crypto;
-        _sealedRecvBuf = new byte[maxPlaintextBytes + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
+        _sealedRecvBuf = new byte[maxPlaintextBytes + VeilCrypto.MaxFrameOverhead + 64];
     }
 
     public ReadOnlySpan<byte> TranscriptHash => _crypto.TranscriptHash;

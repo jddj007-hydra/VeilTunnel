@@ -52,7 +52,7 @@ internal sealed class AgentDataSession
             return;
         }
 
-        await using var owner = new OutboundLink(_options.Insecure);
+        await using var owner = new OutboundLink(_options.Insecure, _options.StreamContentType, _options.CustomHeaders);
         IFrameLink ws;
         try
         {
@@ -72,7 +72,8 @@ internal sealed class AgentDataSession
                     (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                     token: string.Empty,
                     hkdfInfo: VeilCrypto.RelayHkdfInfo,
-                    attachCts.Token).ConfigureAwait(false);
+                    attachCts.Token,
+                    paddingMode: TrafficProfile.ParsePadding(_options.Padding)).ConfigureAwait(false);
 
                 using var relayChannel = new SealedChannel(ws, relayCrypto, maxPlaintextBytes: 16 * 1024);
                 var proof = RelayProtocol.ComputeAttachProof(attachKey, sid, relayChannel.TranscriptHash);
@@ -112,7 +113,8 @@ internal sealed class AgentDataSession
                     (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                     token: secret ?? string.Empty,
                     hkdfInfo: VeilCrypto.DirectHkdfInfo,
-                    hsCts.Token).ConfigureAwait(false);
+                    hsCts.Token,
+                    preferredPadding: TrafficProfile.ParsePadding(_options.Padding)).ConfigureAwait(false);
             }
 
             using (e2eCrypto)
@@ -120,7 +122,7 @@ internal sealed class AgentDataSession
                 // Only the bounded Open envelope uses these buffers for network
                 // sessions. PacketPump owns its own MTU-sized data buffers.
                 var recvCap = TargetMatcher.IsNetwork(_dial.Target) ? 4096 : Math.Max(_options.BufferSize, 64 * 1024);
-                var sealedBuf = new byte[recvCap + VeilCrypto.NonceLen + VeilCrypto.TagLen + 64];
+                var sealedBuf = new byte[recvCap + VeilCrypto.MaxFrameOverhead + 64];
                 var plainBuf = new byte[recvCap];
 
                 // 4) Encrypted Open frame from Client
@@ -353,7 +355,7 @@ internal sealed class AgentDataSession
         CancellationTokenSource sessionCts)
     {
         var ct = sessionCts.Token;
-        var bufSize = Math.Clamp(_options.BufferSize, 4096, 64 * 1024);
+        var bufSize = Math.Clamp(_options.BufferSize, 4096, crypto.IsPaddedV2 ? ushort.MaxValue : 64 * 1024);
         var buffer = new byte[bufSize];
         try
         {

@@ -95,7 +95,7 @@ public sealed class AgentWorker : BackgroundService
     {
         using var connCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var ct = connCts.Token;
-        await using var owner = new OutboundLink(opts.Insecure);
+        await using var owner = new OutboundLink(opts.Insecure, opts.StreamContentType, opts.CustomHeaders);
         IFrameLink ws;
         var connectedOk = false;
         var authRejected = false;
@@ -119,7 +119,8 @@ public sealed class AgentWorker : BackgroundService
                     (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                     token: string.Empty,
                     hkdfInfo: VeilCrypto.RelayHkdfInfo,
-                    hsCts.Token).ConfigureAwait(false);
+                    hsCts.Token,
+                    paddingMode: TrafficProfile.ParsePadding(opts.Padding)).ConfigureAwait(false);
             }
 
             using var channel = new SealedChannel(ws, crypto, maxPlaintextBytes: 64 * 1024);
@@ -234,7 +235,9 @@ public sealed class AgentWorker : BackgroundService
 
         while (!ct.IsCancellationRequested)
         {
-            await Task.Delay(interval, ct).ConfigureAwait(false);
+            var delay = TrafficProfile.ComputeJitteredDelay(
+                interval, opts.HeartbeatJitterPercent, Random.Shared.NextDouble());
+            await Task.Delay(delay, ct).ConfigureAwait(false);
 
             var pongTask = preparePongWait();
             await channel.SendSealedAsync(RelayProtocol.EncodePing(), ct).ConfigureAwait(false);
@@ -426,12 +429,19 @@ public sealed class AgentWorker : BackgroundService
 
         try
         {
+            TrafficProfile.ParsePadding(opts.Padding);
             opts.CheckNetworks();
             if (opts.AdditionalRelays.Length != 0 && (opts.Mesh != null || opts.Insecure))
                 throw new ArgumentException("AdditionalRelays requires verified transport without legacy WG Mesh");
             RelayPolicy.Endpoints(relayUri, opts.AdditionalRelays);
         }
         catch (ArgumentException ex) { error = ex.Message; return false; }
+
+        if (opts.HeartbeatJitterPercent is < 0 or > 50)
+        {
+            error = "VeilAgent:HeartbeatJitterPercent must be 0..50";
+            return false;
+        }
 
         token = opts.ResolveToken();
         if (string.IsNullOrWhiteSpace(token))

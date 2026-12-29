@@ -1,3 +1,5 @@
+using Veil.Core;
+
 namespace Veil.Server;
 
 /// <summary>
@@ -58,4 +60,15 @@ public sealed class VeilOptions
     /// returns 404 Not Found. Defaults to false for backward compatibility.
     /// </summary>
     public bool FallbackToNextMiddleware { get; set; }
+
+    /// <summary>
+    /// Preferred v2 handshake/frame padding mode ("none", "random", or "bucket").
+    /// v1 clients continue to work unpadded.
+    /// </summary>
+    public string Padding { get; set; } = "none";
+
+    /// <summary>
+    /// Expected Content-Type media type for HTTP/2 and HTTP/3 full-duplex tunnel POST streams.
+    /// </summary>
+    public string StreamContentType { get; set; } = TrafficProfile.DefaultContentType;
 }

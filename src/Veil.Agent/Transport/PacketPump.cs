@@ -91,7 +91,7 @@ internal static class PacketPump
 
         async Task Send()
         {
-            byte[] encrypted = datagrams ? [] : new byte[plan.Mtu + VeilCrypto.NonceLen + VeilCrypto.TagLen];
+            byte[] encrypted = datagrams ? [] : new byte[plan.Mtu + VeilCrypto.MaxFrameOverhead];
             await foreach (var (packet, length) in outbound.Reader.ReadAllAsync(stop))
             {
                 if (datagrams) await data.SendAsync(packet.AsMemory(0, length), true, stop);
@@ -107,7 +107,7 @@ internal static class PacketPump
 
         async Task Receive()
         {
-            byte[] encrypted = datagrams ? [] : new byte[plan.Mtu + VeilCrypto.NonceLen + VeilCrypto.TagLen];
+            byte[] encrypted = datagrams ? [] : new byte[plan.Mtu + VeilCrypto.MaxFrameOverhead];
             byte[] packet = new byte[plan.Mtu];
             try
             {

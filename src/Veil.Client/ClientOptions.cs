@@ -40,6 +40,9 @@ internal sealed class ClientOptions
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public int BufferSize { get; init; } = 16 * 1024;
     public bool Insecure { get; init; }                  // skip TLS cert validation (dev only)
+    public Core.PaddingMode Padding { get; init; } = Core.PaddingMode.None;
+    public string StreamContentType { get; init; } = Core.TrafficProfile.DefaultContentType;
+    public Dictionary<string, string>? CustomHeaders { get; init; }
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
     public string? Node { get; init; }
 }

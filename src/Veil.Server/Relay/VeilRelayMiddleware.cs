@@ -70,10 +70,13 @@ public sealed class VeilRelayMiddleware
 
         if (!context.WebSockets.IsWebSocketRequest)
         {
-            if (HttpStreamServer.IsTunnelStreamRequest(context))
+            var streamContentType = string.IsNullOrWhiteSpace(opts.StreamContentType)
+                ? TrafficProfile.DefaultContentType
+                : opts.StreamContentType.Trim();
+            if (HttpStreamServer.IsTunnelStreamRequest(context, streamContentType))
             {
                 var streamIp = VeilMiddleware.GetClientIp(context);
-                await HttpStreamServer.PrepareStreamResponseAsync(context).ConfigureAwait(false);
+                await HttpStreamServer.PrepareStreamResponseAsync(context, streamContentType).ConfigureAwait(false);
                 var streamLink = new StreamLink(context.Request.Body, context.Response.Body, flushOnSend: true);
                 await ServeAsync(streamLink, streamIp, context.RequestAborted).ConfigureAwait(false);
                 return;
@@ -119,7 +122,8 @@ public sealed class VeilRelayMiddleware
                         (mem, c) => ws.SendAsync(mem, true, c).AsTask(),
                         token: string.Empty,
                         hkdfInfo: VeilCrypto.RelayHkdfInfo,
-                        hsCts.Token).ConfigureAwait(false);
+                        hsCts.Token,
+                        preferredPadding: TrafficProfile.ParsePadding(opts.Padding)).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or InvalidOperationException or CryptographicException)
                 {

@@ -26,7 +26,7 @@ internal sealed partial class TunnelClient
                     selected = true;
                     _log.Info($"VeilNet selected relay={relay.Authority}");
                 }
-                await using var owner = new OutboundLink(_opt.Insecure);
+                await using var owner = NewOutboundLink();
                 await using var path = new QuicPath();
                 using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 setup.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, 2 * _opt.ConnectTimeout.TotalSeconds)));
@@ -100,7 +100,7 @@ internal sealed partial class TunnelClient
         var start = Stopwatch.GetTimestamp();
         try
         {
-            await using var owner = new OutboundLink(false);
+            await using var owner = new OutboundLink(false, _opt.StreamContentType, _opt.CustomHeaders);
             var link = await owner.ConnectAsync(relay, budget.Token);
             var result = await EstablishTunnelAsync(link, budget.Token, endpoint: relay, health: true);
             result.Crypto?.Dispose();
@@ -115,7 +115,7 @@ internal sealed partial class TunnelClient
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(15));
-            await using var owner = new OutboundLink(_opt.Insecure);
+            await using var owner = NewOutboundLink();
             await using var path = new QuicPath();
             var link = await owner.ConnectAsync(relay, budget.Token);
             var result = await EstablishTunnelAsync(link, budget.Token, path, probe: true, endpoint: relay);

@@ -44,7 +44,8 @@ internal sealed class TunnelSession
                     (mem, c) => _link.SendAsync(mem, true, c).AsTask(),
                     _options.Token,
                     VeilCrypto.DirectHkdfInfo,
-                    token).ConfigureAwait(false);
+                    token,
+                    preferredPadding: TrafficProfile.ParsePadding(_options.Padding)).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is OperationCanceledException or IOException or WebSocketException or InvalidOperationException or CryptographicException)
             {
@@ -201,8 +202,8 @@ internal sealed class TunnelSession
         IFrameLink link, NetworkStream tcp, VeilCrypto crypto,
         CancellationTokenSource sessionCts, CancellationToken ct)
     {
-        // Sealed frames are larger than plaintext by nonce+tag.
-        var sealedBuf = new byte[_options.BufferSize + 64];
+        // Sealed frames are larger than plaintext by nonce+tag (+ optional v2 padding).
+        var sealedBuf = new byte[_options.BufferSize + VeilCrypto.MaxFrameOverhead + 64];
         var plainBuf = new byte[_options.BufferSize];
         try
         {
@@ -231,7 +232,7 @@ internal sealed class TunnelSession
         NetworkStream tcp, IFrameLink link, VeilCrypto crypto,
         CancellationTokenSource sessionCts, CancellationToken ct)
     {
-        var buffer = new byte[_options.BufferSize];
+        var buffer = new byte[Math.Min(_options.BufferSize, crypto.IsPaddedV2 ? ushort.MaxValue : _options.BufferSize)];
         try
         {
             while (!ct.IsCancellationRequested && link.IsOpen)
@@ -285,7 +286,7 @@ internal sealed class TunnelSession
     private static Task<int> RecvSealedAsync(
         IFrameLink link, VeilCrypto crypto, byte[] plainDst, CancellationToken ct)
     {
-        var sealedBuf = new byte[plainDst.Length + 64];
+        var sealedBuf = new byte[plainDst.Length + VeilCrypto.MaxFrameOverhead + 64];
         return RecvSealedAsync(link, crypto, sealedBuf, plainDst, ct);
     }
 

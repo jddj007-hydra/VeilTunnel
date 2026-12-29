@@ -80,6 +80,15 @@
   - `FallbackUrl: "http://127.0.0.1:8080/"`：独立 `Veil.Relay` 进程内置轻量反向代理，将非隧道 HTTP 请求与未匹配路径透明转发到指定上游站点（上游不可达时返回干净的 `502 Bad Gateway`）。
   - `ExposeHealthEndpoint: false`：关闭 `/health` 端点，避免暴露固定健康检查指纹；同时启用 `FallbackUrl` 且未设置 `AdminToken` 时，`/admin/sites` 也会透传给上游站点。
 
+## 指纹治理与流量特征选项（v2）
+
+所有选项默认保持 v1 行为，可按需开启且与旧版 v1 客户端向后兼容：
+
+- `Padding`：`None`（默认 v1）、`Random`（握手与帧长随机填充）、`Bucket`（按 64/128/256/512/1024/1408 字节分桶填充）。
+- `StreamContentType`：HTTP/2 与 HTTP/3 全双工 POST 流的 `Content-Type`（默认 `application/octet-stream`，服务端与客户端需一致，例如 `application/grpc`）。
+- `CustomHeaders`（Agent / Client）：附加合法请求头（自动过滤 `Host`、`Connection`、`Transfer-Encoding`、`Content-Length`、`Upgrade`、`Content-Type` 等受控头）。
+- `HeartbeatJitterPercent`（Agent）：心跳间隔随机抖动百分比（`0..50`，默认 `0`）。
+
 ## 复现验证
 
 运行 [CI](../.github/workflows/mesh.yml) 或在具备 .NET 10 和 QUIC 支持的环境执行以下命令。

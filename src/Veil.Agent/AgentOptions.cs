@@ -86,6 +86,11 @@ public sealed class AgentOptions
     public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(10);
     public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(20);
     public TimeSpan HeartbeatTimeout { get; set; } = TimeSpan.FromSeconds(15);
+    /// <summary>Optional random jitter percentage (0..50) applied to heartbeat intervals.</summary>
+    public int HeartbeatJitterPercent { get; set; }
+    public string Padding { get; set; } = "none";
+    public string StreamContentType { get; set; } = Veil.Core.TrafficProfile.DefaultContentType;
+    public Dictionary<string, string> CustomHeaders { get; set; } = new();
     public TimeSpan ReconnectInitialDelay { get; set; } = TimeSpan.FromSeconds(2);
     public TimeSpan ReconnectMaxDelay { get; set; } = TimeSpan.FromSeconds(30);
     public TimeSpan IdleTimeout { get; set; } = TimeSpan.FromMinutes(30);

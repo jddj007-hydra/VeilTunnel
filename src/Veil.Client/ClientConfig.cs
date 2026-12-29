@@ -106,6 +106,9 @@ internal sealed class NodeConfig
     public double? ConnectTimeout { get; init; }
     public int? BufferSize { get; init; }
     public bool? Insecure { get; init; }
+    public string? Padding { get; init; }
+    public string? StreamContentType { get; init; }
+    public Dictionary<string, string>? CustomHeaders { get; init; }
     public bool? Verbose { get; init; }
     public bool? Quiet { get; init; }
 }
@@ -350,6 +353,11 @@ internal static class ConfigStore
             ConnectTimeout = TimeSpan.FromSeconds(connectTimeoutSec),
             BufferSize = buffer,
             Insecure = insecure,
+            Padding = Core.TrafficProfile.ParsePadding(node?.Padding),
+            StreamContentType = string.IsNullOrWhiteSpace(node?.StreamContentType)
+                ? Core.TrafficProfile.DefaultContentType
+                : node!.StreamContentType!.Trim(),
+            CustomHeaders = node?.CustomHeaders,
             LogLevel = level,
             Node = node?.Name
         };
@@ -450,6 +458,11 @@ internal static class ConfigStore
             ConnectTimeout = ReadDouble(obj, "connectTimeout", "connect_timeout") ?? fallback?.ConnectTimeout,
             BufferSize = ReadInt(obj, "buffer", "bufferSize", "buffer_size") ?? fallback?.BufferSize,
             Insecure = ReadBool(obj, "insecure") ?? fallback?.Insecure,
+            Padding = ReadString(obj, "padding") ?? fallback?.Padding,
+            StreamContentType = ReadString(obj, "streamContentType") ?? fallback?.StreamContentType,
+            CustomHeaders = TryGetIgnoreCase(obj, out var hdrEl, "customHeaders") && hdrEl.ValueKind == JsonValueKind.Object
+                ? hdrEl.Deserialize<Dictionary<string, string>>()
+                : fallback?.CustomHeaders,
             Verbose = ReadBool(obj, "verbose") ?? fallback?.Verbose,
             Quiet = ReadBool(obj, "quiet") ?? fallback?.Quiet
         };

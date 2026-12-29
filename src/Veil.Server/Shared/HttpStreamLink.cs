@@ -48,16 +48,18 @@ internal static class HttpStreamLink
     internal static async Task<(IFrameLink Link, string Transport)> DialAsync(
         Uri uri,
         bool insecure,
+        string contentType,
+        IReadOnlyDictionary<string, string>? customHeaders,
         CancellationToken ct)
     {
         if (!RelayPolicy.IsHttpStream(uri))
             throw new ArgumentException($"Invalid HTTP stream URL: {uri}");
 
         if (uri.Scheme == "h2")
-            return (await DialSingleAsync(ToHttpsUri(uri), HttpVersion.Version20, insecure, ct).ConfigureAwait(false), "h2");
+            return (await DialSingleAsync(ToHttpsUri(uri), HttpVersion.Version20, insecure, contentType, customHeaders, ct).ConfigureAwait(false), "h2");
 
         if (uri.Scheme == "h3")
-            return (await DialSingleAsync(ToHttpsUri(uri), HttpVersion.Version30, insecure, ct).ConfigureAwait(false), "h3");
+            return (await DialSingleAsync(ToHttpsUri(uri), HttpVersion.Version30, insecure, contentType, customHeaders, ct).ConfigureAwait(false), "h3");
 
         // Auto mode for https:// — try h3 (fast budget) → h2 → wss on the same origin and path.
         var httpsUri = ToHttpsUri(uri);
@@ -69,7 +71,7 @@ internal static class HttpStreamLink
             {
                 using var h3Budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 h3Budget.CancelAfter(TimeSpan.FromMilliseconds(2500));
-                var h3Link = await DialSingleAsync(httpsUri, HttpVersion.Version30, insecure, h3Budget.Token)
+                var h3Link = await DialSingleAsync(httpsUri, HttpVersion.Version30, insecure, contentType, customHeaders, h3Budget.Token)
                     .ConfigureAwait(false);
                 return (h3Link, "h3");
             }
@@ -85,7 +87,7 @@ internal static class HttpStreamLink
 
         try
         {
-            var h2Link = await DialSingleAsync(httpsUri, HttpVersion.Version20, insecure, ct)
+            var h2Link = await DialSingleAsync(httpsUri, HttpVersion.Version20, insecure, contentType, customHeaders, ct)
                 .ConfigureAwait(false);
             return (h2Link, "h2");
         }
@@ -101,7 +103,7 @@ internal static class HttpStreamLink
         var wssUri = new UriBuilder(httpsUri) { Scheme = "wss" }.Uri;
         try
         {
-            var wsLink = await OutboundLink.DialWebSocketAsync(wssUri, insecure, ct).ConfigureAwait(false);
+            var wsLink = await OutboundLink.DialWebSocketAsync(wssUri, insecure, customHeaders, ct).ConfigureAwait(false);
             return (wsLink, "wss");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -123,19 +125,26 @@ internal static class HttpStreamLink
         Uri httpsUri,
         Version version,
         bool insecure,
+        string contentType,
+        IReadOnlyDictionary<string, string>? customHeaders,
         CancellationToken ct)
     {
         if (version == HttpVersion.Version30 && !QuicConnection.IsSupported)
             throw new PlatformNotSupportedException("HTTP/3 (QUIC) is unavailable on this platform.");
 
         var invoker = GetInvoker(insecure);
-        var duplex = new DuplexStreamContent(DefaultContentType);
+        var duplex = new DuplexStreamContent(contentType);
         var request = new HttpRequestMessage(HttpMethod.Post, httpsUri)
         {
             Version = version,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
             Content = duplex
         };
+        if (customHeaders is not null)
+        {
+            foreach (var (k, v) in customHeaders)
+                request.Headers.TryAddWithoutValidation(k, v);
+        }
 
         HttpResponseMessage? response = null;
         try
