@@ -106,6 +106,26 @@ public class VeilNetTests
         Assert.Throws<ArgumentException>(() => new VeilNetPlan(o));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RelayBurstWaitIsLocalAndOptIn(bool dynamicRoutes)
+    {
+        var cfg = Config();
+        cfg.DynamicRoutes = dynamicRoutes;
+        var original = new VeilNetPlan(cfg);
+        Assert.False(original.EnableRelayBurstWait);
+        cfg.EnableRelayBurstWait = true;
+        var enabled = new VeilNetPlan(cfg);
+        Assert.Equal(original.Announcement, enabled.Announcement);
+        Assert.Equal(original.Confirmation, enabled.Confirmation);
+        Assert.Equal(original.Expected, enabled.Expected);
+
+        var hello = dynamicRoutes ? $"routes/1|{cfg.Mtu}|{cfg.Peer}|{cfg.Address}|" : original.Expected;
+        Assert.False(Assert.IsType<VeilNetPlan>(original.Negotiate(hello)).EnableRelayBurstWait);
+        Assert.True(Assert.IsType<VeilNetPlan>(enabled.Negotiate(hello)).EnableRelayBurstWait);
+    }
+
     [Fact]
     public void QueueBudgetIsBoundedAndLocalAcrossNegotiation()
     {

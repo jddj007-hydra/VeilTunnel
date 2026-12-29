@@ -36,6 +36,184 @@ public class PacketPumpTests
         public void Dispose() => Ready.Dispose();
     }
 
+    private static PacketBufferPool FullPool(PacketStats stats, int burstWaitMs, out byte[][] held)
+    {
+        var options = VeilNetTests.Config();
+        options.SendQueueCapacity = 8;
+        var pool = new PacketBufferPool(new VeilNetPlan(options), stats, burstWaitMs);
+        held = Enumerable.Range(0, options.SendQueueCapacity + 1)
+            .Select(_ => Assert.IsType<byte[]>(pool.Rent(default))).ToArray();
+        Assert.Equal(9, held.Distinct().Count());
+        return pool;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FullQueueWakesOnBufferReturnOrSessionCancellation(bool cancel)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        var stats = new PacketStats();
+        // Use a long budget so the test synchronizes on the wait instead of racing a timer.
+        using var pool = FullPool(stats, 30_000, out var held);
+        var next = Task.Run(() => pool.Rent(stop.Token));
+        while (Interlocked.Read(ref stats.QueueWaits) == 0)
+            await Task.Delay(1, timeout.Token);
+
+        if (cancel)
+        {
+            stop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => next.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Equal(0, stats.QueueResumed);
+        }
+        else
+        {
+            pool.Return(held[0]);
+            Assert.Same(held[0], await next.WaitAsync(timeout.Token));
+            Assert.Equal(1, stats.QueueResumed);
+        }
+        Assert.Equal(0, stats.QueueFull);
+        Assert.Equal(9, pool.Count);
+    }
+
+    [Fact]
+    public void SustainedCongestionSpendsOneBudgetUntilTheQueueDrains()
+    {
+        var stats = new PacketStats();
+        using var pool = FullPool(stats, 5, out var held);
+        for (int i = 0; i < 100; i++) Assert.Null(pool.Rent(default));
+        pool.Return(held[0]);
+        Assert.Same(held[0], pool.Rent(default));
+        Assert.Null(pool.Rent(default)); // one returned packet cannot reset the budget
+        Assert.Equal(1, stats.QueueWaits);
+        Assert.Equal(101, stats.QueueFull);
+
+        foreach (var packet in held.Take(8)) pool.Return(packet);
+        for (int i = 0; i < 8; i++) Assert.Same(held[i], pool.Rent(default));
+        Assert.Null(pool.Rent(default));
+        Assert.Equal(2, stats.QueueWaits);
+        Assert.Equal(0, stats.QueueResumed);
+        Assert.Equal(102, stats.QueueFull);
+        Assert.Equal(9, pool.Count);
+    }
+
+    [Fact]
+    public void ZeroBudgetDropsImmediatelyAndDisposalWipesAllBuffers()
+    {
+        var stats = new PacketStats();
+        var pool = FullPool(stats, 0, out var held);
+        using (pool)
+        {
+            foreach (var b in held) b.AsSpan().Fill(0xA5);
+            Assert.Null(pool.Rent(default));
+            Assert.Equal(1, stats.QueueFull);
+            Assert.Equal(0, stats.QueueWaits);
+            pool.Return(held[0]);
+        }
+        foreach (var b in held) Assert.False(b.AsSpan().ContainsAnyExcept((byte)0));
+    }
+
+    private sealed class BurstDevice : IPacketDevice
+    {
+        private int _reads;
+        public TaskCompletionSource BurstSent { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim Resume { get; } = new(false);
+
+        public int Read(byte[] packet, CancellationToken ct)
+        {
+            if (++_reads == 17)
+            {
+                BurstSent.TrySetResult();
+                Resume.Wait(ct);
+            }
+            if (_reads > 17)
+            {
+                ct.WaitHandle.WaitOne();
+                ct.ThrowIfCancellationRequested();
+            }
+            Convert.FromHexString("450000140000000040010000c0a80102c0a80203").CopyTo(packet, 0);
+            packet[5] = (byte)_reads; // IPv4 identification
+            return 20;
+        }
+
+        public bool Write(byte[] packet, int length) => throw new InvalidOperationException();
+        public void Dispose() => Resume.Dispose();
+    }
+
+    private sealed class PausableStream(Socket socket) : NetworkStream(socket, ownsSocket: false)
+    {
+        public Task Ready { get; set; } = Task.CompletedTask;
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            await Ready.WaitAsync(ct);
+            await base.WriteAsync(buffer, ct);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StalledRelayDropsOnlyOverflowAndPreservesOrderAfterRecovery(bool optIn)
+    {
+        using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timer.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        using var stream = new PausableStream(tcp.Client);
+        await using var client = new StreamLink(stream);
+        await using var server = new StreamLink(peer.GetStream());
+        var keys = await HandshakeAsync(client, server, ct);
+        using var tx = keys.Tx;
+        using var rx = keys.Rx;
+        using var device = new BurstDevice();
+        await using var path = new QuicPath();
+        var options = VeilNetTests.Config();
+        options.SendQueueCapacity = 8;
+        if (optIn) options.EnableRelayBurstWait = true;
+        string summary = "";
+        // Keep the first send pending until the reader has handled all 16 packets.
+        stream.Ready = device.BurstSent.Task;
+        var run = PacketPump.RunAsync(device, new VeilNetPlan(options), client, path, tx, ct,
+            s => summary = s, PacketPump.RelayProbeInterval);
+        var frame = new byte[256];
+        var plain = new byte[100];
+        try
+        {
+            foreach (int id in Enumerable.Range(1, 8).Append(17))
+            {
+                if (id == 17) device.Resume.Set();
+                int n = await FrameIo.ReceiveBinaryMessageAsync(server, frame, ct);
+                Assert.Equal(20, rx.Open(frame.AsSpan(0, n), plain));
+                Assert.Equal(id, plain[5]);
+            }
+        }
+        finally
+        {
+            timer.Cancel();
+            await run.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        Assert.Contains("txPackets=9 ", summary);
+        Assert.Contains("queueFull=8 ", summary);
+        Assert.Contains($"queueWaits={(optIn ? 1 : 0)} queueResumed=0 readBuffers=9", summary);
+    }
+
+    private static async Task<(VeilCrypto Tx, VeilCrypto Rx)> HandshakeAsync(
+        StreamLink client, StreamLink server, CancellationToken ct)
+    {
+        var accept = VeilCrypto.ServerHandshakeAsync(
+            (b, t) => FrameIo.ReceiveBinaryMessageAsync(server, b, t),
+            (b, t) => server.SendAsync(b, true, t).AsTask(), "test", null, ct);
+        var tx = await VeilCrypto.ClientHandshakeAsync(
+            (b, t) => FrameIo.ReceiveBinaryMessageAsync(client, b, t),
+            (b, t) => client.SendAsync(b, true, t).AsTask(), "test", null, ct);
+        return (tx, await accept);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -50,13 +228,9 @@ public class PacketPumpTests
         using var peer = await listener.AcceptTcpClientAsync(ct);
         await using var client = new StreamLink(tcp.GetStream());
         await using var server = new StreamLink(peer.GetStream());
-        var accept = VeilCrypto.ServerHandshakeAsync(
-            (b, t) => FrameIo.ReceiveBinaryMessageAsync(server, b, t),
-            (b, t) => server.SendAsync(b, true, t).AsTask(), "test", null, ct);
-        using var tx = await VeilCrypto.ClientHandshakeAsync(
-            (b, t) => FrameIo.ReceiveBinaryMessageAsync(client, b, t),
-            (b, t) => client.SendAsync(b, true, t).AsTask(), "test", null, ct);
-        using var rx = await accept;
+        var keys = await HandshakeAsync(client, server, ct);
+        using var tx = keys.Tx;
+        using var rx = keys.Rx;
         using var device = new Device(idle: keepAlive);
         await using var path = new QuicPath();
         var plan = new VeilNetPlan(VeilNetTests.Config());
@@ -88,5 +262,6 @@ public class PacketPumpTests
         Assert.Contains("txPackets=1 txBytes=20 rxPackets=1 rxBytes=20", summary);
         Assert.Contains("readBuffers=2", summary);
         Assert.Contains("dropOutbound=1 dropInbound=1 queueFull=0 deviceBusy=1", summary);
+        Assert.Contains("queueWaits=0 queueResumed=0", summary);
     }
 }

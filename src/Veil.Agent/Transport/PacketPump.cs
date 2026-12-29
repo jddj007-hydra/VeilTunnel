@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Threading.Channels;
 
@@ -10,7 +11,7 @@ namespace Veil.Core;
 internal sealed class PacketStats
 {
     private long _sent, _received, _sentBytes, _receivedBytes;
-    internal long InvalidOutbound, InvalidInbound, QueueFull, DeviceBusy;
+    internal long InvalidOutbound, InvalidInbound, QueueFull, DeviceBusy, QueueWaits, QueueResumed;
     internal long SentPackets => Interlocked.Read(ref _sent);
 
     internal void Sent(int size)
@@ -29,11 +30,85 @@ internal sealed class PacketStats
         $"txPackets={SentPackets} txBytes={Interlocked.Read(ref _sentBytes)} " +
         $"rxPackets={Interlocked.Read(ref _received)} rxBytes={Interlocked.Read(ref _receivedBytes)} " +
         $"dropOutbound={Interlocked.Read(ref InvalidOutbound)} dropInbound={Interlocked.Read(ref InvalidInbound)} " +
-        $"queueFull={Interlocked.Read(ref QueueFull)} deviceBusy={Interlocked.Read(ref DeviceBusy)}";
+        $"queueFull={Interlocked.Read(ref QueueFull)} deviceBusy={Interlocked.Read(ref DeviceBusy)} " +
+        $"queueWaits={Interlocked.Read(ref QueueWaits)} queueResumed={Interlocked.Read(ref QueueResumed)}";
+}
+
+// One TUN reader rents buffers and one sender returns them. Only the dedicated
+// reader may wait. All full-queue reads in a burst share one time budget.
+internal sealed class PacketBufferPool(VeilNetPlan plan, PacketStats stats, int burstWaitMs) : IDisposable
+{
+    // Only the dedicated device reader waits here. Signal it from the
+    // sender without scheduling another thread-pool work item.
+    private readonly Channel<byte[]> _returned = Channel.CreateBounded<byte[]>(
+        new BoundedChannelOptions(plan.SendQueueCapacity)
+            { SingleReader = true, SingleWriter = true, AllowSynchronousContinuations = true });
+    private readonly List<byte[]> _allocated = new(plan.SendQueueCapacity + 1);
+    private long? _fullSince;
+    private bool _budgetSpent;
+
+    public int Count => _allocated.Count;
+
+    public byte[]? Rent(CancellationToken stop)
+    {
+        if (!_returned.Reader.TryRead(out var buffer)) return RentSlow(stop);
+        // Re-arm after the sender has drained at least half of the backlog.
+        if (_fullSince.HasValue && _returned.Reader.Count >= plan.SendQueueCapacity / 2)
+        {
+            _fullSince = null;
+            _budgetSpent = false;
+        }
+        return buffer;
+    }
+
+    private byte[]? RentSlow(CancellationToken stop)
+    {
+        // The reader holds one extra buffer while the configured slots are in use.
+        if (Count <= plan.SendQueueCapacity)
+        {
+            var buffer = new byte[plan.Mtu + 1]; // reject truncated oversized frames
+            _allocated.Add(buffer);
+            return buffer;
+        }
+        if (burstWaitMs > 0 && !_budgetSpent)
+        {
+            _fullSince ??= Stopwatch.GetTimestamp();
+            double remaining = burstWaitMs - Stopwatch.GetElapsedTime(_fullSince.Value).TotalMilliseconds;
+            if (remaining > 0)
+            {
+                Interlocked.Increment(ref stats.QueueWaits);
+                // Wait for readiness, never for a consuming read. If the timer
+                // wins, the next return clears this one waiter without losing
+                // a buffer. No more waits are armed until the backlog drains.
+                var ready = _returned.Reader.WaitToReadAsync().AsTask();
+                if (ready.Wait((int)Math.Ceiling(remaining), stop) && _returned.Reader.TryRead(out var buffer))
+                {
+                    Interlocked.Increment(ref stats.QueueResumed);
+                    return buffer;
+                }
+            }
+            // A timed-out wait consumes the window even if the OS timer fired early.
+            _budgetSpent = true;
+        }
+        Interlocked.Increment(ref stats.QueueFull);
+        return null;
+    }
+
+    public void Return(byte[] buffer)
+    {
+        if (!_returned.Writer.TryWrite(buffer)) throw new InvalidOperationException("IP buffer accounting");
+    }
+
+    public void Dispose()
+    {
+        foreach (var buffer in _allocated) CryptographicOperations.ZeroMemory(buffer);
+    }
 }
 
 internal static class PacketPump
 {
+    // Opt in locally for short relay stalls. Longer bursts can suffer more loss.
+    private const int RelayBurstWaitMs = 16;
     internal static readonly TimeSpan RelayProbeInterval = TimeSpan.FromSeconds(10);
 
     internal static string Mode(QuicPath path) => path.Data == null ? "relay" :
@@ -58,22 +133,12 @@ internal static class PacketPump
         var outbound = Channel.CreateBounded<(byte[] Packet, int Length)>(
             new BoundedChannelOptions(keepAlive ? capacity + 1 : capacity)
                 { SingleReader = true, SingleWriter = !keepAlive });
-        // Each buffer has exactly one owner. Read the TUN directly into the next
-        // slot, then give it back only after SendAsync has finished with it.
-        var available = Channel.CreateBounded<byte[]>(capacity);
-        // Only the reader grows this list. An idle link needs one buffer,
-        // a busy one at most capacity in flight and one extra for the next read.
-        var buffers = new List<byte[]>(capacity + 1);
-        byte[] Allocate()
-        {
-            var packet = new byte[plan.Mtu + 1]; // truncated oversized frames fail validation
-            buffers.Add(packet);
-            return packet;
-        }
+        int burstWaitMs = plan.EnableRelayBurstWait && path.Data == null ? RelayBurstWaitMs : 0;
+        using var buffers = new PacketBufferPool(plan, stats, burstWaitMs);
 
         void ReadDevice()
         {
-            var buffer = Allocate();
+            var buffer = buffers.Rent(stop)!; // first rent always allocates
             while (!stop.IsCancellationRequested)
             {
                 int n = device.Read(buffer, stop);
@@ -82,15 +147,8 @@ internal static class PacketPump
                     Interlocked.Increment(ref stats.InvalidOutbound);
                     continue;
                 }
-                if (!available.Reader.TryRead(out var next))
-                {
-                    if (buffers.Count == capacity + 1)
-                    {
-                        Interlocked.Increment(ref stats.QueueFull);
-                        continue;
-                    }
-                    next = Allocate();
-                }
+                var next = buffers.Rent(stop);
+                if (next == null) continue;
                 if (!outbound.Writer.TryWrite((buffer, n))) throw new InvalidOperationException("IP queue accounting");
                 buffer = next;
             }
@@ -115,7 +173,7 @@ internal static class PacketPump
                     await data.SendAsync(encrypted.AsMemory(0, sealedSize), true, stop);
                 }
                 stats.Sent(length);
-                if (!available.Writer.TryWrite(packet)) throw new InvalidOperationException("IP buffer accounting");
+                buffers.Return(packet);
             }
         }
 
@@ -170,7 +228,6 @@ internal static class PacketPump
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         finally
         {
-            foreach (var b in buffers) CryptographicOperations.ZeroMemory(b);
             report($"VeilNet final {stats} readBuffers={buffers.Count}");
         }
     }

@@ -19,6 +19,7 @@ public sealed class VeilNetOptions
     public string[] RemoteSubnets { get; set; } = [];
     public int Mtu { get; set; } = 1120;
     public int SendQueueCapacity { get; set; } = 128;
+    public bool EnableRelayBurstWait { get; set; }
     public int InterfaceHoldSeconds { get; set; }
     /// <summary>
     /// Optional IPv4 route metric (0..10000) applied to RemoteSubnets (e.g. 500 so WG Mesh metric 42 stays preferred).
@@ -62,6 +63,7 @@ internal sealed class VeilNetPlan
     private readonly string[] _routes;
     internal int Mtu { get; }
     internal int SendQueueCapacity { get; }
+    internal bool EnableRelayBurstWait { get; }
     internal int RouteMetric { get; }
     internal string Contract { get; }
     internal string Expected { get; }
@@ -94,7 +96,8 @@ internal sealed class VeilNetPlan
             {
                 Interface = _name, Address = _address, Peer = _policy.Peer, Mtu = Mtu,
                 LocalSubnets = _policy.LocalSubnets, RemoteSubnets = exports,
-                SendQueueCapacity = SendQueueCapacity, InterfaceHoldSeconds = _policy.InterfaceHoldSeconds,
+                SendQueueCapacity = SendQueueCapacity, EnableRelayBurstWait = EnableRelayBurstWait,
+                InterfaceHoldSeconds = _policy.InterfaceHoldSeconds,
                 RouteMetric = _policy.RouteMetric, Datagrams = _policy.Datagrams, DynamicRoutes = true
             });
         }
@@ -130,6 +133,7 @@ internal sealed class VeilNetPlan
         if (o.RouteMetric is < 0 or > 10000)
             throw new ArgumentException("RouteMetric must be 0..10000");
         SendQueueCapacity = o.SendQueueCapacity;
+        EnableRelayBurstWait = o.EnableRelayBurstWait;
         RouteMetric = o.RouteMetric;
         _policy = o;
         InterfaceCommand.CheckName(o.Interface);

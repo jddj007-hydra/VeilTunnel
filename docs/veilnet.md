@@ -101,10 +101,12 @@ go build -C tools/veil-dgram -mod=readonly -trimpath .
 - **HTTP/3 中继保活**。开启自动重连后，客户端和 Relay 会在配对时协商保活。仅对实际使用 HTTP/3 的中继网络连接生效。Agent 也会为自己的 HTTP/3 数据连接单独请求确认，避免在重试后仅有控制连接收到心跳。协商成功的一端每 10 秒检查一次，上一周期没有发包且队列为空时发送一个空帧。Relay 就地丢弃探测帧，不转发给对端，也不重置 `VeilRelay.IdleTimeout`。
   旧客户端或旧 Relay 沿用原行为。旧 Agent 仍能连接，但若它的控制连接和数据连接分开，空闲的数据连接仍可能超时。建议三端一起升级。
 - `QUIC punched DATAGRAM` 表示打洞后走数据报，`QUIC direct DATAGRAM` 表示固定地址或 IPv6 直连，`stream` 表示可靠 QUIC 流，`via relay` 表示中继。配对和撤权需要 Relay 在线。直连使用端到端传递的临时证书指纹与一次性票据认证。数据报由 QUIC TLS 保护，允许丢失和乱序。可靠流继续使用 Veil 密封帧。
-- MTU 可选 576–1150，默认 1120。限制为 1200 字节 QUIC 外层载荷留出空间。发送队列默认最多 128 个 IP 包（SendQueueCapacity 可选 8–512），满时丢弃新包。保留路径 MTU 发现所需的 ICMP。远端网关 Linux 可用 `ping -M do -s 1092 10.88.0.1` 核验 1120 字节内层 MTU。
+- MTU 可选 576–1150，默认 1120。限制为 1200 字节 QUIC 外层载荷留出空间。保留路径 MTU 发现所需的 ICMP。远端网关 Linux 可用 `ping -M do -s 1092 10.88.0.1` 核验 1120 字节内层 MTU。
+- 发送队列默认最多 128 个 IP 包（`SendQueueCapacity` 可选 8–512）。队满时默认立即丢弃新包。读取缓冲区按需分配，最多为队列上限加一个。
+- `EnableRelayBurstWait` 默认关闭。Client 或 Agent 单独启用后，经 Relay 转发的发送队列首次满时会开始等待。同一轮突发共享 16 毫秒，期间取得可用缓冲区就继续发送。窗口结束后仍无空位就丢弃新包。读取线程取用后若空闲缓冲区达到队列上限的一半，下一次队满可重新等待。这项本地设置不参与路由协商，对 QUIC 直连流和 DATAGRAM 无效。短暂停顿时可能减少丢包，持续突发时可能增加丢包或排队延迟。
 - VeilNet 的 auto 在启动时直接试连。直连断开后以 reconnectDelay 为初始间隔重建，打洞失败可走中继。probeIntervalSeconds 为正时，auto 或 prefer-direct 在中继期间定期探测，需额外一个并发名额。同一候选连续成功两次才重建会话，失败或换候选会重新计数。默认切换期间网卡和路由会短暂消失，可[设置 InterfaceHoldSeconds](operations.md#切换与性能) 在重连期间短时保留接口，已有 TCP 连接可能中断。对于不允许走其他路径的目标，另用防火墙限制出口。
 - 重连初始延迟至少 250 毫秒。连续失败或会话不足 30 秒即断开时，重试间隔逐步加倍，加入最多 20% 的随机缩短。上限为 60 秒或设置的更长初始延迟。稳定 30 秒或主动回切后恢复初始值。
-- 每分钟和会话结束时记录本端 IP 层累计包数和字节数。tx 表示已提交给传输层，rx 表示成功写入虚拟网卡。dropOutbound 与 dropInbound 包括不满足源、目的、头部或长度检查的报文。queueFull 表示本地待发队列已满，deviceBusy 表示网卡拒绝写入。这些计数无法代表公网丢包率。
+- 每分钟和会话结束时记录本端 IP 层累计包数和字节数。tx 表示已提交给传输层，rx 表示成功写入虚拟网卡。dropOutbound 与 dropInbound 包括不满足源、目的、头部或长度检查的报文。queueFull 记录本地发送队列满时丢弃的包数，deviceBusy 表示网卡拒绝写入。queueWaits 和 queueResumed 分别统计尝试等待和等到缓冲区的次数。这些计数无法代表公网丢包率。
 - 临时停用直连可将 connectionMode 改成 relay-only 并重启 Client。direct-only 禁止中继业务数据。要撤销组网，可从 Relay 用户或站点移除精确授权，停止对应的 Client 和 Agent，检查接口和路由消失，再恢复原来的静态路由、转发和防火墙设置。
 - **形态 C 直连公网 443 模式**：除形态 D 中继外，现已支持通过 `Veil.Server` / `Veil.Edge` 的 `Veil:VeilNet`（或 `Veil:NetworkPeers`）配合 `AllowedTargets: ["net://office"]` 直接提供受控 RFC 1918 私网三层互联（可共用 `h2://`、`h3://`、`https://` 或 `wss://` 及真实站点回落）。在 Client 省略 `site`/`user` 并使用共享 `token` 即可发起直连。
 - **与 WG Mesh 协同兜底**：在 `VeilNet` 配置中设置 `"RouteMetric": 500`（范围 `0..10000`），使远端 `LocalSubnets`/`RemoteSubnets` 路由安装为 `metric 500`，自然让位于内核 WireGuard `mesh` 的 `metric 42`；同时将 WG Mesh 的 `FallbackInterfaces` 设为 `["wg1", "veil0"]`，UDP 畅通走直连，UDP 被封自动落到 HTTPS 443 伪装隧道保活。
