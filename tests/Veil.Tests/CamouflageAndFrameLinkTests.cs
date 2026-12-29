@@ -338,7 +338,7 @@ public sealed class CamouflageAndFrameLinkTests
         frontBuilder.Logging.ClearProviders();
         frontBuilder.WebHost.UseUrls("http://127.0.0.1:0");
         await using var front = frontBuilder.Build();
-        front.MapFallback(ctx => proxy.ForwardAsync(ctx));
+        front.MapFallback("{*path}", ctx => proxy.ForwardAsync(ctx));
         await front.StartAsync(cts.Token);
 
         using var http = new HttpClient { BaseAddress = GetHttpBaseUri(front) };
@@ -346,6 +346,10 @@ public sealed class CamouflageAndFrameLinkTests
         Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
         Assert.Equal("real-site", okResp.Headers.GetValues("X-Decoy-Header").Single());
         Assert.Equal("path=/api/v1/stream query=?foo=bar", await okResp.Content.ReadAsStringAsync(cts.Token));
+
+        var assetResp = await http.GetAsync("/assets/app.js?v=1", cts.Token);
+        Assert.Equal(HttpStatusCode.OK, assetResp.StatusCode);
+        Assert.Equal("path=/assets/app.js query=?v=1", await assetResp.Content.ReadAsStringAsync(cts.Token));
 
         // 3) Stop upstream → clean 502 with no exception details leaked
         await upstream.StopAsync(cts.Token);

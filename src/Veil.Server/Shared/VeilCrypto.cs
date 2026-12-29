@@ -46,7 +46,7 @@ internal sealed class VeilCrypto : IDisposable
     public const int MaxSpkiLen = 120;
     public const int MinHandshakePadLen = 16;
     public const int MaxHandshakePadLen = 192;
-    public const int MaxFramePadLen = 256;
+    public const int MaxFramePadLen = 512;
     public const int MaxFrameOverhead = NonceLen + TagLen + 2 + MaxFramePadLen;
 
     public static readonly byte[] DirectHkdfInfo = "veil-v1"u8.ToArray();
@@ -351,7 +351,7 @@ internal sealed class VeilCrypto : IDisposable
         foreach (var bucket in Buckets)
         {
             if (total <= bucket)
-                return Math.Min(bucket - total, MaxFramePadLen);
+                return bucket - total;
         }
 
         var rem = total % 256;
@@ -434,11 +434,11 @@ internal sealed class VeilCrypto : IDisposable
             var cipher = output.Slice(NonceLen, innerLen);
             var tag = output.Slice(NonceLen + innerLen, TagLen);
             _send.Encrypt(nonce, inner, cipher, tag);
-            CryptographicOperations.ZeroMemory(inner);
             return NonceLen + innerLen + TagLen;
         }
         finally
         {
+            CryptographicOperations.ZeroMemory(rented.AsSpan(0, innerLen));
             ArrayPool<byte>.Shared.Return(rented);
         }
     }
@@ -483,12 +483,12 @@ internal sealed class VeilCrypto : IDisposable
             if (dst.Length < realLen)
                 throw new ArgumentException("dst too small");
             inner.Slice(2, realLen).CopyTo(dst);
-            CryptographicOperations.ZeroMemory(inner);
             _recvCounter = counter;
             return realLen;
         }
         finally
         {
+            CryptographicOperations.ZeroMemory(rented.AsSpan(0, innerLen));
             ArrayPool<byte>.Shared.Return(rented);
         }
     }

@@ -33,7 +33,7 @@ internal static class DatagramPump
         }
         async Task ReceiveAsync()
         {
-            var encrypted = new byte[Maximum + VeilCrypto.NonceLen + VeilCrypto.TagLen];
+            var encrypted = new byte[Maximum + VeilCrypto.MaxFrameOverhead];
             var plain = new byte[Maximum];
             while (!stop.IsCancellationRequested)
             {

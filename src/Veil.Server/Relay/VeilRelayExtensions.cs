@@ -72,25 +72,37 @@ public static class VeilRelayExtensions
     /// </summary>
     public static IEndpointConventionBuilder MapVeilRelayAdmin(
         this IEndpointRouteBuilder endpoints,
-        string? path = null)
+        string? path = null,
+        Func<HttpContext, Task>? whenDisabled = null)
     {
         var opts = endpoints.ServiceProvider.GetService<IOptions<VeilRelayOptions>>();
         var resolvedPath = path ?? opts?.Value.AdminPath ?? "/admin/sites";
 
-        return endpoints.MapGet(resolvedPath, (
+        return endpoints.MapGet(resolvedPath, async (
             HttpContext ctx,
             IOptionsMonitor<VeilRelayOptions> monitor,
             VeilRelayRegistry registry) =>
         {
             var current = monitor.CurrentValue;
             if (string.IsNullOrWhiteSpace(current.AdminToken))
-                return Results.NotFound();
+            {
+                if (whenDisabled is not null)
+                {
+                    await whenDisabled(ctx).ConfigureAwait(false);
+                    return;
+                }
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
 
             var authHeader = ctx.Request.Headers.Authorization.FirstOrDefault();
             if (!VeilRelayAuth.VerifyBearerToken(authHeader, current.AdminToken))
-                return Results.Unauthorized();
+            {
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
 
-            return Results.Ok(registry.GetSnapshot(current));
+            await Results.Ok(registry.GetSnapshot(current)).ExecuteAsync(ctx).ConfigureAwait(false);
         });
     }
 }

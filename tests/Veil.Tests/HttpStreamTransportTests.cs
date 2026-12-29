@@ -298,7 +298,8 @@ public sealed class HttpStreamTransportTests
         {
             k.Listen(IPAddress.Loopback, 0, lo =>
             {
-                lo.Protocols = HttpProtocols.Http1AndHttp2AndHttp3;
+                // Kestrel does not support dynamic port 0 across TCP+QUIC simultaneously.
+                lo.Protocols = HttpProtocols.Http3;
                 lo.UseHttps(cert);
             });
         });

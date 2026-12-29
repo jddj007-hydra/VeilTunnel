@@ -140,7 +140,7 @@ internal sealed class QuicPath : IAsyncDisposable
         using var decision = CancellationTokenSource.CreateLinkedTokenSource(ct);
         decision.CancelAfter(TimeSpan.FromSeconds(5));
         await SendAsync(control, crypto, RelayProtocol.EncodeJsonFrame(OfferType, offer), decision.Token);
-        var choice = new byte[128];
+        var choice = new byte[2 + VeilCrypto.MaxFrameOverhead];
         var readChoice = FrameIo.ReceiveBinaryMessageAsync(control, choice, decision.Token);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(decision.Token);
         attempt.CancelAfter(offer.Punch ? 3600 : AttemptMs + 400);
@@ -154,7 +154,7 @@ internal sealed class QuicPath : IAsyncDisposable
             catch (SocketException) when (offer.Punch) { }
             catch (IOException) when (offer.Datagram) { }
             var length = await readChoice;
-            var plain = new byte[128];
+            var plain = new byte[2 + VeilCrypto.MaxFrameOverhead];
             if (crypto.Open(choice.AsSpan(0, length), plain) != 2 || plain[0] != SelectType || plain[1] > 1)
                 throw new AuthenticationException("Invalid transport choice");
             if (plain[1] == 0)

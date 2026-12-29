@@ -62,7 +62,7 @@ internal sealed partial class TunnelClient
         Interlocked.Increment(ref _activeConnections);
         try
         {
-            await using var owner = new OutboundLink(_opt.Insecure);
+            await using var owner = NewOutboundLink();
             await using var path = new QuicPath();
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(Math.Max(20, 2 * _opt.ConnectTimeout.TotalSeconds)));

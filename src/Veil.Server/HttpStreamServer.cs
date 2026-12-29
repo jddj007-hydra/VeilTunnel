@@ -43,11 +43,13 @@ internal static class HttpStreamServer
         HttpContext context,
         string contentType = DefaultContentType)
     {
-        // Disable Kestrel min-data-rate enforcement so quiet tunnels stay open.
+        // Disable Kestrel min-data-rate and request-size limits for long-lived tunnel streams.
         if (context.Features.Get<IHttpMinRequestBodyDataRateFeature>() is { } reqRate)
             reqRate.MinDataRate = null;
         if (context.Features.Get<IHttpMinResponseDataRateFeature>() is { } respRate)
             respRate.MinDataRate = null;
+        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } maxBody)
+            maxBody.MaxRequestBodySize = null;
 
         context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
 

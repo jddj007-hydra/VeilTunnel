@@ -81,11 +81,19 @@ app.UseVeilRelay();
 if (opts.ExposeHealthEndpoint)
     app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 
-if (!string.IsNullOrWhiteSpace(opts.AdminToken) || fallbackProxy is null)
+if (fallbackProxy is null)
+{
     app.MapVeilRelayAdmin();
+}
+else
+{
+    // Always keep the admin route wired so hot-reloaded AdminToken takes effect
+    // without forwarding Authorization headers to the decoy site.
+    app.MapVeilRelayAdmin(whenDisabled: fallbackProxy.ForwardAsync);
 
-if (fallbackProxy is not null)
-    app.MapFallback(ctx => fallbackProxy.ForwardAsync(ctx));
+    // Unrestricted catch-all pattern so file-like paths (/app.js, /favicon.ico) are forwarded too.
+    app.MapFallback("{*path}", ctx => fallbackProxy.ForwardAsync(ctx));
+}
 
 app.Logger.LogInformation(
     "Veil.Relay up; path={Path}, sites={Sites}, users={Users}, admin={Admin}, health={Health}, fallback={Fallback}",

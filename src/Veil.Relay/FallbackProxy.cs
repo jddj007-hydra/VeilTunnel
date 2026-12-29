@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace Veil.Relay;
 
@@ -76,13 +77,16 @@ internal sealed class FallbackProxy : IDisposable
 
         using var upstreamReq = new HttpRequestMessage(new HttpMethod(req.Method), targetUri);
 
-        // Stream request body for methods that typically carry one or when framing headers are present.
-        var hasBody = req.ContentLength is > 0 ||
-                      req.Headers.ContainsKey("Transfer-Encoding") ||
-                      !(HttpMethods.IsGet(req.Method) ||
-                        HttpMethods.IsHead(req.Method) ||
-                        HttpMethods.IsDelete(req.Method) ||
-                        HttpMethods.IsTrace(req.Method));
+        // Prefer HTTP body detection feature so HTTP/2 and HTTP/3 bodies without Content-Length are preserved.
+        var bodyFeature = context.Features.Get<IHttpRequestBodyDetectionFeature>();
+        var hasBody = bodyFeature is not null
+            ? bodyFeature.CanHaveBody
+            : req.ContentLength is > 0 ||
+              req.Headers.ContainsKey("Transfer-Encoding") ||
+              !(HttpMethods.IsGet(req.Method) ||
+                HttpMethods.IsHead(req.Method) ||
+                HttpMethods.IsDelete(req.Method) ||
+                HttpMethods.IsTrace(req.Method));
 
         if (hasBody && req.Body is not null)
         {

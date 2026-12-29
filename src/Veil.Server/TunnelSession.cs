@@ -97,6 +97,14 @@ internal sealed class TunnelSession
                 return;
             }
 
+            if (openBuf[0] != RelayProtocol.MsgOpen)
+            {
+                await SendSealedStatusAsync(crypto, Protocol.StatusBadRequest, "unsupported open frame", ct)
+                    .ConfigureAwait(false);
+                await SafeCloseAsync(LinkClose.InvalidPayloadData, "bad open", ct).ConfigureAwait(false);
+                return;
+            }
+
             if (!Protocol.TryParseEndpoint(targetRaw, out var host, out var port))
             {
                 await SendSealedStatusAsync(crypto, Protocol.StatusBadRequest, "invalid target", ct)
@@ -183,6 +191,36 @@ internal sealed class TunnelSession
                 .ConfigureAwait(false);
             await SafeCloseAsync(LinkClose.PolicyViolation, "forbidden", ct).ConfigureAwait(false);
             return;
+        }
+
+        if (_options.NetworkPeers.Count > 0)
+        {
+            var seenTargets = new HashSet<string>(StringComparer.Ordinal);
+            var peerPlans = new List<VeilNetOptions>(_options.NetworkPeers.Count);
+            foreach (var p in _options.NetworkPeers)
+            {
+                if (!TargetMatcher.ValidNetwork(p.Target) || !seenTargets.Add(p.Target) || p.VeilNet is null)
+                {
+                    _logger.LogWarning("[{Id}] invalid direct NetworkPeers configuration", _sessionId);
+                    await SendSealedStatusAsync(crypto, Protocol.StatusForbidden, "invalid veilnet configuration", ct)
+                        .ConfigureAwait(false);
+                    await SafeCloseAsync(LinkClose.PolicyViolation, "forbidden", ct).ConfigureAwait(false);
+                    return;
+                }
+                peerPlans.Add(p.VeilNet);
+            }
+            try
+            {
+                VeilNetPlan.ValidateGroup(peerPlans);
+            }
+            catch (ArgumentException ex)
+            {
+                _logger.LogWarning(ex, "[{Id}] overlapping direct NetworkPeers configuration", _sessionId);
+                await SendSealedStatusAsync(crypto, Protocol.StatusForbidden, "invalid veilnet configuration", ct)
+                    .ConfigureAwait(false);
+                await SafeCloseAsync(LinkClose.PolicyViolation, "forbidden", ct).ConfigureAwait(false);
+                return;
+            }
         }
 
         var peerCfg = _options.NetworkPeers.FirstOrDefault(p =>

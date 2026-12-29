@@ -132,7 +132,7 @@ public sealed class TrafficProfileTests
             using var server = await st;
             using var client = await ct;
 
-            int[] sizes = [1, 10, 62, 63, 200, 1000, 4096, 32768, 65535];
+            int[] sizes = [1, 10, 62, 63, 200, 511, 600, 1000, 1120, 4096, 32768, 65507, 65535];
             var plain = new byte[65535];
             foreach (var sz in sizes)
             {
@@ -142,7 +142,8 @@ public sealed class TrafficProfileTests
                 if (sz <= 62) Assert.Equal(64, innerLen);
                 else if (sz == 63) Assert.Equal(128, innerLen);
                 else if (sz == 200) Assert.Equal(256, innerLen);
-                else if (sz == 1000) Assert.Equal(1024, innerLen);
+                else if (sz is 511 or 600 or 1000) Assert.Equal(1024, innerLen);
+                else if (sz == 1120) Assert.Equal(1408, innerLen);
                 else Assert.Equal(0, innerLen % 256);
 
                 var n = server.Open(sealedFrame, plain);

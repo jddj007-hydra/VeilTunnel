@@ -15,10 +15,11 @@ internal sealed class StreamLink(
     Stream readStream,
     Stream writeStream,
     bool flushOnSend = false,
-    Func<ValueTask>? release = null) : IFrameLink
+    Func<ValueTask>? release = null,
+    bool disposeStreams = true) : IFrameLink
 {
     public StreamLink(Stream stream, Func<ValueTask>? release = null)
-        : this(stream, stream, flushOnSend: false, release: release)
+        : this(stream, stream, flushOnSend: false, release: release, disposeStreams: true)
     {
     }
 
@@ -95,25 +96,17 @@ internal sealed class StreamLink(
         IsOpen = false;
         try
         {
-            if (release != null)
-            {
-                await release();
-            }
-            else
+            if (disposeStreams)
             {
                 await writeStream.DisposeAsync();
                 if (!ReferenceEquals(readStream, writeStream))
                     await readStream.DisposeAsync();
             }
         }
-        catch
+        finally
         {
-            try { writeStream.Dispose(); } catch { }
-            if (!ReferenceEquals(readStream, writeStream))
-            {
-                try { readStream.Dispose(); } catch { }
-            }
-            throw;
+            if (release != null)
+                await release();
         }
     }
 

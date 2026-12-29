@@ -87,7 +87,9 @@ internal static class HttpStreamLink
 
         try
         {
-            var h2Link = await DialSingleAsync(httpsUri, HttpVersion.Version20, insecure, contentType, customHeaders, ct)
+            using var h2Budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            h2Budget.CancelAfter(TimeSpan.FromSeconds(4));
+            var h2Link = await DialSingleAsync(httpsUri, HttpVersion.Version20, insecure, contentType, customHeaders, h2Budget.Token)
                 .ConfigureAwait(false);
             return (h2Link, "h2");
         }
@@ -155,6 +157,15 @@ internal static class HttpStreamLink
                 throw new IOException($"HTTP/{version.Major} tunnel rejected with status {(int)response.StatusCode}");
             }
 
+            var expectedMedia = MediaTypeHeaderValue.TryParse(contentType, out var exp) && !string.IsNullOrWhiteSpace(exp.MediaType)
+                ? exp.MediaType
+                : DefaultContentType;
+            var actualMedia = response.Content.Headers.ContentType?.MediaType;
+            if (!string.Equals(actualMedia, expectedMedia, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException($"HTTP/{version.Major} response is not a tunnel stream (Content-Type: '{actualMedia ?? "(none)"}')");
+            }
+
             var reqStream = await duplex.StreamTask.WaitAsync(ct).ConfigureAwait(false);
             var respStream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
 
@@ -169,7 +180,8 @@ internal static class HttpStreamLink
                     response.Dispose();
                     request.Dispose();
                     await Task.CompletedTask;
-                });
+                },
+                disposeStreams: false);
         }
         catch
         {
@@ -211,6 +223,8 @@ internal static class HttpStreamLink
             TransportContext? context,
             CancellationToken cancellationToken)
         {
+            // Flush headers immediately so HTTP/2 and HTTP/3 transmit POST HEADERS on reused connections.
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             _streamReady.TrySetResult(stream);
             using var reg = cancellationToken.Register(() => _done.TrySetResult());
             await _done.Task.ConfigureAwait(false);

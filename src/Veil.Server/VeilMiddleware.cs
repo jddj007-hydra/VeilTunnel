@@ -71,9 +71,30 @@ public sealed class VeilMiddleware
             if (HttpStreamServer.IsTunnelStreamRequest(context, streamContentType))
             {
                 var streamIp = GetClientIp(context);
-                await HttpStreamServer.PrepareStreamResponseAsync(context, streamContentType).ConfigureAwait(false);
-                var streamLink = new StreamLink(context.Request.Body, context.Response.Body, flushOnSend: true);
-                await ServeAsync(streamLink, streamIp, context.RequestAborted).ConfigureAwait(false);
+                var streamSessionId = ShortId();
+                if (!_gate.TryEnter(streamSessionId, opts.MaxSessions))
+                {
+                    _logger.LogWarning("Tunnel session limit reached ({Max})", opts.MaxSessions);
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    return;
+                }
+
+                IFrameLink? streamLink = null;
+                try
+                {
+                    await HttpStreamServer.PrepareStreamResponseAsync(context, streamContentType).ConfigureAwait(false);
+                    streamLink = new StreamLink(context.Request.Body, context.Response.Body, flushOnSend: true);
+                    _logger.LogInformation("[{Id}] HTTP stream accepted from {IP} ({Proto})",
+                        streamSessionId, streamIp, context.Request.Protocol);
+                    await RunSessionAsync(streamLink, opts, streamIp, streamSessionId, context.RequestAborted)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    if (streamLink is null)
+                        _gate.Exit(streamSessionId);
+                    throw;
+                }
                 return;
             }
 

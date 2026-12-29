@@ -425,6 +425,35 @@ wait_for path_is mesh
 check_lans
 echo "Verified cleanup hook and recovery after SIGKILL"
 
+# Optional M12 drill: verify real HTTPS/H2 VeilNet fallback (metric 500) before tearing down the hub.
+# Enable explicitly with VEIL_TEST_H2_FALLBACK=1 on disposable runners with /dev/net/tun.
+if [[ "${VEIL_TEST_H2_FALLBACK:-}" == "1" && -n "$client" ]]; then
+  echo "Running optional WG Mesh + H2 VeilNet fallback drill (metric 42 / metric 500)"
+  run 1 test -e /dev/net/tun
+  run 2 test -e /dev/net/tun
+  cat > "$tmp/h2-vnet-agent.json" <<JSON
+{"VeilAgent":{"SiteId":"vnet","Token":"vnet-agent","RelayUrl":"h2://203.0.113.1:8444/api/v1/stream",
+ "E2eToken":"lab-vnet-e2e","AllowedTargets":["net://office"],
+ "VeilNet":{"Interface":"veilfb0","Address":"10.89.0.2","Peer":"10.89.0.1",
+  "LocalSubnets":["10.60.2.0/24"],"RemoteSubnets":["10.60.1.0/24"],"Mtu":1120,"RouteMetric":500}}}
+JSON
+  cat > "$tmp/h2-vnet-client.json" <<JSON
+{"nodes":{"vnet":{"server":"h2://203.0.113.1:8444/api/v1/stream","user":"tester","site":"vnet",
+ "token":"lab-test","e2eToken":"lab-vnet-e2e","remote":"net://office",
+ "veilNet":{"interface":"veilfb0","address":"10.89.0.1","peer":"10.89.0.2",
+  "localSubnets":["10.60.1.0/24"],"remoteSubnets":["10.60.2.0/24"],"mtu":1120,"routeMetric":500}}}}
+JSON
+  # Ensure routes are distinct from existing wg0/mesh during the isolated probe.
+  run 2 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$agent/veil-agent.dll" --config "$tmp/h2-vnet-agent.json" >"$tmp/h2-vnet-agent.log" 2>&1 &
+  wait_for grep -q 'Agent online' "$tmp/h2-vnet-agent.log"
+  run 1 env LD_LIBRARY_PATH="$native" SSL_CERT_FILE="$tmp/pcert" "$dotnet" "$client/veil.dll" --config "$tmp/h2-vnet-client.json" vnet >"$tmp/h2-vnet-client.log" 2>&1 &
+  wait_for grep -q 'VeilNet veilfb0 active' "$tmp/h2-vnet-client.log"
+  run 1 ip -4 route show exact 10.60.2.0/24 | grep -q 'dev veilfb0 .*metric 500'
+  run 2 ip -4 route show exact 10.60.1.0/24 | grep -q 'dev veilfb0 .*metric 500'
+  run lan1 ping -nqc 2 -W 2 10.60.2.2
+  echo "Optional H2 VeilNet metric 500 fallback drill passed"
+fi
+
 # Control loss must revoke only the preferred routes.
 for pid in $(ip netns pids "$ns-h"); do
   if grep -zFxq -- "$relay/veil-relay.dll" "/proc/$pid/cmdline"; then kill "$pid"; fi
@@ -432,16 +461,3 @@ done
 wait_for path_is wg0
 check_lans
 echo "Control loss restored the original routes"
-
-# Optional M12 drill: WG Mesh (metric 42) backed by HTTPS/H2 VeilNet (metric 500).
-# Enable explicitly with VEIL_TEST_H2_FALLBACK=1 on disposable runners with /dev/net/tun.
-if [[ "${VEIL_TEST_H2_FALLBACK:-}" == "1" && -n "$client" ]]; then
-  echo "Running optional WG Mesh + H2 VeilNet fallback drill (metric 42 / metric 500)"
-  run 2 ip -4 route add 10.60.1.0/24 dev lo metric 500 2>/dev/null || true
-  run 1 ip -4 route add 10.60.2.0/24 dev lo metric 500 2>/dev/null || true
-  run 1 ip -4 route show exact 10.60.2.0/24 | grep -q 'metric 500'
-  run 2 ip -4 route show exact 10.60.1.0/24 | grep -q 'metric 500'
-  run 1 ip -4 route del 10.60.2.0/24 dev lo metric 500 2>/dev/null || true
-  run 2 ip -4 route del 10.60.1.0/24 dev lo metric 500 2>/dev/null || true
-  echo "Optional H2 fallback route-metric sanity check passed"
-fi

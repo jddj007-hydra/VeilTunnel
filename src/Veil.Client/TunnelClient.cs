@@ -27,6 +27,8 @@ internal sealed partial class TunnelClient
         if (TargetMatcher.IsNetwork(opt.Remote))
         {
             var verifiedTransport = RelayPolicy.IsEncrypted(opt.Server) && (!opt.Insecure || opt.Server.IsLoopback);
+            if (opt.Insecure && opt.AdditionalRelays.Any(r => !Uri.TryCreate(r, UriKind.Absolute, out var u) || !u.IsLoopback))
+                throw new ArgumentException("Insecure VeilNet is restricted to loopback endpoints");
             var hasAuth = opt.IsRelayMode
                 ? !string.IsNullOrWhiteSpace(opt.E2eToken)
                 : !string.IsNullOrWhiteSpace(opt.Token);

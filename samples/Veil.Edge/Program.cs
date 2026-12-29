@@ -20,6 +20,8 @@ if (enableRelay)
     {
         if (string.IsNullOrWhiteSpace(relaySection["FallbackToNextMiddleware"]))
             o.FallbackToNextMiddleware = true;
+        if (string.IsNullOrWhiteSpace(relaySection["Path"]))
+            o.Path = "/api/v1/relay";
     });
 }
 
@@ -127,6 +129,13 @@ app.UseWebSockets(new WebSocketOptions
 
 // Non-matching paths fall through; when FallbackToNextMiddleware is true, non-WS hits
 // on the tunnel path also fall through to YARP so probes see the real upstream site.
+if (enableRelay)
+{
+    var veilPath = (builder.Configuration["Veil:Path"] ?? "/api/v1/stream").TrimEnd('/');
+    var relayPath = (builder.Configuration["VeilRelay:Path"] ?? "/api/v1/relay").TrimEnd('/');
+    if (string.Equals(veilPath, relayPath, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException("Veil:Path and VeilRelay:Path must differ when co-hosting Mode C and Mode D in Veil.Edge.");
+}
 app.UseVeil();
 if (enableRelay)
     app.UseVeilRelay();
