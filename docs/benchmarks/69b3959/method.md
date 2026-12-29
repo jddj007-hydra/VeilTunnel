@@ -40,7 +40,7 @@
 
 分别使用 `189ec95` 和 `69b3959` 留存的整套网关与 Relay 程序，运行时统一为 .NET 10.0.16。两版的 `veil-dgram`、`libmsquic` 和 `libnuma` 摘要完全一致。版本顺序为旧、新、新、旧。每次测数据报直连和 H3 默认队列，交替调整路径先后。前两次依次测空闲 56 B、16 Mbit/s 突发、满载，后两次交换两个负载档。每次独立启动，按上述 UDP 方法计时。此次对照与主测试的路径数量、负载顺序和测试时段不同，两套结果分开统计。
 
-一次旧版数据报试跑在进程均正常退出后，因检查脚本读取旧版本没有的 `queueWaits` 而中止。按源码确认旧版缺少 `queueWaits` 和 `queueResumed` 两个字段后，校验程序对旧版检查字段缺失，对新版检查两个值为零。保留[首次试跑记录](../../../artifacts/benchmarks/69b3959/versions/initial-control.jsonl)，重新开始的四组才计入版本对照。
+一次旧版数据报试跑在进程均正常退出后，因检查脚本读取旧版本没有的 `queueWaits` 而中止。按源码确认旧版缺少 `queueWaits` 和 `queueResumed` 两个字段后，校验程序对旧版检查字段缺失，对新版检查两个值为零。首次试跑记录仅保留在本机的 `artifacts/benchmarks/69b3959/versions/initial-control.jsonl`。只有重新开始的四组计入[版本对照](versions-observations.json)。
 
 ### 数据报突发复测
 
@@ -48,7 +48,9 @@
 
 ## 在本机复跑
 
-[本机复测脚本](../../../artifacts/benchmarks/69b3959/retest.sh) 和 [x64 构建清单](../../../artifacts/gateways/69b3959/BUILD.json) 都在忽略的 `artifacts/` 目录，仅供本地使用。脚本依赖本机默认 Python 虚拟环境、Linux 用户和网络命名空间、TUN、WireGuard、iproute2、iperf3、iputils、OpenSSL 与打包时保留的 OpenWrt 文件系统。在仓库根目录运行，不需要 sudo。
+复测脚本 `artifacts/benchmarks/69b3959/retest.sh` 和 x64 构建清单 `artifacts/gateways/69b3959/BUILD.json` 仅保留在测试机上。Git 忽略了 `artifacts/` 目录，克隆仓库后可直接查看[逐次测量](udp-observations.json)和[分轮统计](udp-metrics.json)。
+
+在测试机上，脚本依赖默认 Python 虚拟环境、Linux 用户和网络命名空间、TUN、WireGuard、iproute2、iperf3、iputils、OpenSSL 与打包时保留的 OpenWrt 文件系统。在仓库根目录运行，不需要 sudo。
 
 ```sh
 bash artifacts/benchmarks/69b3959/verify-saved.sh
