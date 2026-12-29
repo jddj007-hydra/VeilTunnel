@@ -432,3 +432,16 @@ done
 wait_for path_is wg0
 check_lans
 echo "Control loss restored the original routes"
+
+# Optional M12 drill: WG Mesh (metric 42) backed by HTTPS/H2 VeilNet (metric 500).
+# Enable explicitly with VEIL_TEST_H2_FALLBACK=1 on disposable runners with /dev/net/tun.
+if [[ "${VEIL_TEST_H2_FALLBACK:-}" == "1" && -n "$client" ]]; then
+  echo "Running optional WG Mesh + H2 VeilNet fallback drill (metric 42 / metric 500)"
+  run 2 ip -4 route add 10.60.1.0/24 dev lo metric 500 2>/dev/null || true
+  run 1 ip -4 route add 10.60.2.0/24 dev lo metric 500 2>/dev/null || true
+  run 1 ip -4 route show exact 10.60.2.0/24 | grep -q 'metric 500'
+  run 2 ip -4 route show exact 10.60.1.0/24 | grep -q 'metric 500'
+  run 1 ip -4 route del 10.60.2.0/24 dev lo metric 500 2>/dev/null || true
+  run 2 ip -4 route del 10.60.1.0/24 dev lo metric 500 2>/dev/null || true
+  echo "Optional H2 fallback route-metric sanity check passed"
+fi

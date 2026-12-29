@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using Veil.Core;
+using Veil.Server.Core;
 
 namespace Veil.Server;
 
@@ -80,7 +81,7 @@ internal sealed class TunnelSession
                 return;
             }
 
-            if (!Protocol.TryDecodeOpen(openBuf.AsSpan(0, openPlainLen), out var open, out var decodeErr))
+            if (!RelayProtocol.TryDecodeOpen(openBuf.AsSpan(0, openPlainLen), out var open, out var decodeErr) || open is null)
             {
                 await SendSealedStatusAsync(crypto, Protocol.StatusBadRequest, decodeErr ?? "bad open", ct)
                     .ConfigureAwait(false);
@@ -88,7 +89,14 @@ internal sealed class TunnelSession
                 return;
             }
 
-            var targetRaw = open!.T.Trim();
+            var targetRaw = open.T.Trim();
+            if (TargetMatcher.IsNetwork(targetRaw))
+            {
+                await RunDirectVeilNetAsync(targetRaw, openBuf[0], open, crypto, sessionCts, token, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
             if (!Protocol.TryParseEndpoint(targetRaw, out var host, out var port))
             {
                 await SendSealedStatusAsync(crypto, Protocol.StatusBadRequest, "invalid target", ct)
@@ -154,6 +162,87 @@ internal sealed class TunnelSession
         finally
         {
             crypto?.Dispose();
+        }
+    }
+
+    private async Task RunDirectVeilNetAsync(
+        string targetRaw,
+        byte frameType,
+        RelayProtocol.OpenRequest open,
+        VeilCrypto crypto,
+        CancellationTokenSource sessionCts,
+        CancellationToken token,
+        CancellationToken ct)
+    {
+        if (!TargetMatcher.ValidNetwork(targetRaw) ||
+            string.IsNullOrWhiteSpace(_options.Token) ||
+            !TargetMatcher.IsAllowed(targetRaw, _options.AllowedTargets, allowWildcardStar: false))
+        {
+            _logger.LogWarning("[{Id}] rejected VeilNet target {Target}", _sessionId, targetRaw);
+            await SendSealedStatusAsync(crypto, Protocol.StatusForbidden, "target not allowed", ct)
+                .ConfigureAwait(false);
+            await SafeCloseAsync(LinkClose.PolicyViolation, "forbidden", ct).ConfigureAwait(false);
+            return;
+        }
+
+        var peerCfg = _options.NetworkPeers.FirstOrDefault(p =>
+            string.Equals(p.Target, targetRaw, StringComparison.Ordinal));
+        var netOpts = _options.NetworkPeers.Count > 0 ? peerCfg?.VeilNet : _options.VeilNet;
+        if (netOpts is null)
+        {
+            _logger.LogWarning("[{Id}] missing VeilNet config for {Target}", _sessionId, targetRaw);
+            await SendSealedStatusAsync(crypto, Protocol.StatusForbidden, "veilnet not configured", ct)
+                .ConfigureAwait(false);
+            await SafeCloseAsync(LinkClose.PolicyViolation, "forbidden", ct).ConfigureAwait(false);
+            return;
+        }
+
+        var plan = new VeilNetPlan(netOpts).Negotiate(open.NetworkPlan);
+        if (plan is null)
+        {
+            _logger.LogWarning("[{Id}] rejected VeilNet plan for {Target}", _sessionId, targetRaw);
+            await SendSealedStatusAsync(crypto, Protocol.StatusForbidden, "veilnet plan mismatch", ct)
+                .ConfigureAwait(false);
+            await SafeCloseAsync(LinkClose.PolicyViolation, "forbidden", ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (frameType == RelayProtocol.MsgNetworkHealth)
+        {
+            await SendSealedStatusAsync(crypto, Protocol.StatusOk, plan.Confirmation, token).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            var identity = $"{targetRaw}|{plan.Contract}";
+            using var device = await netOpts.Slot.AcquireAsync(
+                identity,
+                TimeSpan.FromSeconds(netOpts.InterfaceHoldSeconds),
+                ct2 => _options.DeviceFactory is not null ? _options.DeviceFactory(plan, ct2) : plan.OpenAsync(ct2),
+                token).ConfigureAwait(false);
+
+            await SendSealedStatusAsync(crypto, Protocol.StatusOk, plan.Confirmation, token).ConfigureAwait(false);
+            sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
+            _logger.LogInformation("[{Id}] direct VeilNet active target={Target} mtu={Mtu}",
+                _sessionId, targetRaw, plan.Mtu);
+
+            await DirectPacketPump.RunAsync(
+                device,
+                plan,
+                _link,
+                crypto,
+                token,
+                stats => _logger.LogInformation("[{Id}] {Stats}", _sessionId, stats)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { /* shutdown */ }
+        catch (Exception ex) when (ex is IOException or WebSocketException or ObjectDisposedException or CryptographicException or InvalidOperationException or System.ComponentModel.Win32Exception or PlatformNotSupportedException)
+        {
+            _logger.LogWarning(ex, "[{Id}] direct VeilNet ended for {Target}", _sessionId, targetRaw);
+        }
+        finally
+        {
+            await SafeCloseAsync(LinkClose.NormalClosure, "done", CancellationToken.None).ConfigureAwait(false);
         }
     }
 

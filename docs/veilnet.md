@@ -104,4 +104,6 @@ go build -C tools/veil-dgram -mod=readonly -trimpath .
 - 重连初始延迟至少 250 毫秒。连续失败或会话不足 30 秒即断开时，重试间隔逐步加倍，加入最多 20% 的随机缩短。上限为 60 秒或设置的更长初始延迟。稳定 30 秒或主动回切后恢复初始值。
 - 每分钟和会话结束时记录本端 IP 层累计包数和字节数。tx 表示已提交给传输层，rx 表示成功写入虚拟网卡。dropOutbound 与 dropInbound 包括不满足源、目的、头部或长度检查的报文。queueFull 表示本地待发队列已满，deviceBusy 表示网卡拒绝写入。这些计数无法代表公网丢包率。
 - 临时停用直连可将 connectionMode 改成 relay-only 并重启 Client。direct-only 禁止中继业务数据。要撤销组网，可从 Relay 用户或站点移除精确授权，停止对应的 Client 和 Agent，检查接口和路由消失，再恢复原来的静态路由、转发和防火墙设置。
+- **形态 C 直连公网 443 模式**：除形态 D 中继外，现已支持通过 `Veil.Server` / `Veil.Edge` 的 `Veil:VeilNet`（或 `Veil:NetworkPeers`）配合 `AllowedTargets: ["net://office"]` 直接提供受控 RFC 1918 私网三层互联（可共用 `h2://`、`h3://`、`https://` 或 `wss://` 及真实站点回落）。在 Client 省略 `site`/`user` 并使用共享 `token` 即可发起直连。
+- **与 WG Mesh 协同兜底**：在 `VeilNet` 配置中设置 `"RouteMetric": 500`（范围 `0..10000`），使远端 `LocalSubnets`/`RemoteSubnets` 路由安装为 `metric 500`，自然让位于内核 WireGuard `mesh` 的 `metric 42`；同时将 WG Mesh 的 `FallbackInterfaces` 设为 `["wg1", "veil0"]`，UDP 畅通走直连，UDP 被封自动落到 HTTPS 443 伪装隧道保活。
 - [集成实验](../scripts/mesh-lab.sh) 在独立网络命名空间中创建两个 NAT、两个网关和两台 LAN 主机，在创建 WG 接口前测量两地 ping、五次 16 MiB TCP 下载、限速下载期间的反向 ICMP、UDP 边界以及两轮直连中断与恢复。CI 数据只适合验证代码行为和建立实验基线。Windows CI 使用系统真实 Wintun 驱动，跨网关链路实验在 Linux 运行。

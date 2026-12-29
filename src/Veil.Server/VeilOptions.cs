@@ -71,4 +71,25 @@ public sealed class VeilOptions
     /// Expected Content-Type media type for HTTP/2 and HTTP/3 full-duplex tunnel POST streams.
     /// </summary>
     public string StreamContentType { get; set; } = TrafficProfile.DefaultContentType;
+
+    /// <summary>
+    /// Optional VeilNet L3 private IPv4 tunnel config for direct Mode C net:// targets.
+    /// </summary>
+    public Veil.Server.Core.VeilNetOptions? VeilNet { get; set; }
+
+    /// <summary>
+    /// Optional multi-peer VeilNet configs mapped by exact net:// target names.
+    /// </summary>
+    public List<DirectNetworkPeer> NetworkPeers { get; set; } = [];
+
+    /// <summary>
+    /// Test hook for injecting an in-memory packet device without root/TUN privileges.
+    /// </summary>
+    internal Func<Veil.Server.Core.VeilNetPlan, CancellationToken, Task<Veil.Server.Core.IPacketDevice>>? DeviceFactory { get; set; }
+}
+
+public sealed class DirectNetworkPeer
+{
+    public string Target { get; set; } = string.Empty;
+    public Veil.Server.Core.VeilNetOptions? VeilNet { get; set; }
 }

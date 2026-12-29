@@ -4,6 +4,8 @@ using System.Net.NetworkInformation;
 
 #if VEIL_CLIENT_CORE
 namespace Veil.Client.Core;
+#elif VEIL_SERVER_CORE
+namespace Veil.Server.Core;
 #else
 namespace Veil.Core;
 #endif
@@ -18,6 +20,10 @@ public sealed class VeilNetOptions
     public int Mtu { get; set; } = 1120;
     public int SendQueueCapacity { get; set; } = 128;
     public int InterfaceHoldSeconds { get; set; }
+    /// <summary>
+    /// Optional IPv4 route metric (0..10000) applied to RemoteSubnets (e.g. 500 so WG Mesh metric 42 stays preferred).
+    /// </summary>
+    public int RouteMetric { get; set; }
     internal DeviceSlot Slot { get; } = new();
     public bool DynamicRoutes { get; set; }
     public bool Datagrams { get; set; }
@@ -56,6 +62,7 @@ internal sealed class VeilNetPlan
     private readonly string[] _routes;
     internal int Mtu { get; }
     internal int SendQueueCapacity { get; }
+    internal int RouteMetric { get; }
     internal string Contract { get; }
     internal string Expected { get; }
     private readonly VeilNetOptions _policy;
@@ -87,7 +94,8 @@ internal sealed class VeilNetPlan
             {
                 Interface = _name, Address = _address, Peer = _policy.Peer, Mtu = Mtu,
                 LocalSubnets = _policy.LocalSubnets, RemoteSubnets = exports,
-                SendQueueCapacity = SendQueueCapacity, Datagrams = _policy.Datagrams, DynamicRoutes = true
+                SendQueueCapacity = SendQueueCapacity, InterfaceHoldSeconds = _policy.InterfaceHoldSeconds,
+                RouteMetric = _policy.RouteMetric, Datagrams = _policy.Datagrams, DynamicRoutes = true
             });
         }
         catch (ArgumentException) { return null; }
@@ -119,7 +127,10 @@ internal sealed class VeilNetPlan
             throw new ArgumentException("InterfaceHoldSeconds must be 0..30");
         if (o.SendQueueCapacity is < 8 or > 512)
             throw new ArgumentException("SendQueueCapacity must be 8..512");
+        if (o.RouteMetric is < 0 or > 10000)
+            throw new ArgumentException("RouteMetric must be 0..10000");
         SendQueueCapacity = o.SendQueueCapacity;
+        RouteMetric = o.RouteMetric;
         _policy = o;
         InterfaceCommand.CheckName(o.Interface);
         if (o.Mtu is < 576 or > 1150 || o.LocalSubnets is not { Length: <= 16 } ||
@@ -199,16 +210,28 @@ internal sealed class VeilNetPlan
                         throw new IOException($"Wintun {_name} is not ready ({adapter?.OperationalStatus}, {local?.DuplicateAddressDetectionState})");
                     await Task.Delay(100, ct);
                 }
+                var peerRoute = _policy.Peer + "/32";
                 foreach (var prefix in _routes)
-                    await Net("add", "route", $"prefix={prefix}", $"interface={id}", "nexthop=0.0.0.0");
+                {
+                    if (RouteMetric > 0 && prefix != peerRoute)
+                        await Net("add", "route", $"prefix={prefix}", $"interface={id}", "nexthop=0.0.0.0", $"metric={RouteMetric}");
+                    else
+                        await Net("add", "route", $"prefix={prefix}", $"interface={id}", "nexthop=0.0.0.0");
+                }
             }
             else
             {
                 string ip = InterfaceCommand.IpTool ?? throw new IOException("VeilNet requires an executable ip tool");
                 await InterfaceCommand.Execute(ip, ct, "link", "set", "dev", _name, "mtu", Mtu.ToString(), "up");
                 await InterfaceCommand.Execute(ip, ct, "-4", "addr", "add", _address + "/32", "dev", _name);
+                var peerRoute = _policy.Peer + "/32";
                 foreach (var prefix in _routes)
-                    await InterfaceCommand.Execute(ip, ct, "-4", "route", "add", prefix, "dev", _name, "src", _address);
+                {
+                    if (RouteMetric > 0 && prefix != peerRoute)
+                        await InterfaceCommand.Execute(ip, ct, "-4", "route", "add", prefix, "dev", _name, "src", _address, "metric", RouteMetric.ToString());
+                    else
+                        await InterfaceCommand.Execute(ip, ct, "-4", "route", "add", prefix, "dev", _name, "src", _address);
+                }
             }
             return dev;
         }

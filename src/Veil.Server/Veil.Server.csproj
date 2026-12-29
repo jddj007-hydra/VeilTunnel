@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>Veil.Server</RootNamespace>
+    <DefineConstants>$(DefineConstants);VEIL_SERVER_CORE</DefineConstants>
     <IsPackable>true</IsPackable>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
 

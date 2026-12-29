@@ -16,12 +16,14 @@ public sealed class MeshRoute(MeshOptions options, MeshLink link, ILogger log)
 
     public static bool Valid(MeshOptions options)
     {
+        var fallbacks = options.AllFallbackInterfaces().ToArray();
         var ranges = new List<IPNetwork>();
         foreach (var link in options.Links)
         {
             foreach (var subnet in link.AllSubnets())
             {
-                if (!WireGuard.ValidDevice(options.FallbackInterface) || options.FallbackInterface == options.Interface ||
+                if (fallbacks.Length == 0 ||
+                    fallbacks.Any(f => !WireGuard.ValidDevice(f) || f == options.Interface) ||
                     !IPNetwork.TryParse(subnet, out var range) || range.BaseAddress.AddressFamily != AddressFamily.InterNetwork ||
                     range.PrefixLength is < 16 or > 30 || range.ToString() != subnet) return false;
                 var bytes = range.BaseAddress.GetAddressBytes();
@@ -36,6 +38,9 @@ public sealed class MeshRoute(MeshOptions options, MeshLink link, ILogger log)
     }
 
     public static (bool Found, bool Fallback) InspectRouteJson(string json, string meshInterface, string fallbackInterface)
+        => InspectRouteJson(json, meshInterface, [fallbackInterface]);
+
+    public static (bool Found, bool Fallback) InspectRouteJson(string json, string meshInterface, IReadOnlyCollection<string> fallbackInterfaces)
     {
         using var rows = JsonDocument.Parse(json);
         var found = false;
@@ -46,10 +51,11 @@ public sealed class MeshRoute(MeshOptions options, MeshLink link, ILogger log)
             var metricValue = metric.GetInt32();
             if (row.TryGetProperty("dev", out var device))
             {
-                if (device.GetString() == meshInterface && metricValue == Metric &&
+                var devName = device.GetString();
+                if (devName == meshInterface && metricValue == Metric &&
                     row.TryGetProperty("protocol", out var proto) && proto.ToString() == Protocol)
                     found = true;
-                if (device.GetString() == fallbackInterface && metricValue > Metric &&
+                if (devName != null && fallbackInterfaces.Contains(devName) && metricValue > Metric &&
                     !row.TryGetProperty("gateway", out _))
                     fallback = true;
             }
@@ -57,7 +63,8 @@ public sealed class MeshRoute(MeshOptions options, MeshLink link, ILogger log)
             {
                 foreach (var hop in hops.EnumerateArray())
                 {
-                    if (hop.TryGetProperty("dev", out var hopDev) && hopDev.GetString() == fallbackInterface &&
+                    if (hop.TryGetProperty("dev", out var hopDev) &&
+                        hopDev.GetString() is { } hopName && fallbackInterfaces.Contains(hopName) &&
                         !hop.TryGetProperty("gateway", out _))
                         fallback = true;
                 }
@@ -70,6 +77,7 @@ public sealed class MeshRoute(MeshOptions options, MeshLink link, ILogger log)
     {
         var subnets = link.AllSubnets().ToList();
         if (subnets.Count == 0) return;
+        var fallbacks = options.AllFallbackInterfaces().ToArray();
         try
         {
             var allWant = true;
@@ -77,7 +85,7 @@ public sealed class MeshRoute(MeshOptions options, MeshLink link, ILogger log)
             foreach (var subnet in subnets)
             {
                 var json = await WireGuard.RunAsync("ip", ct, "-j", "-4", "route", "show", "exact", subnet);
-                var (found, fallback) = InspectRouteJson(json, options.Interface, options.FallbackInterface);
+                var (found, fallback) = InspectRouteJson(json, options.Interface, fallbacks);
                 if (fallback) anyFallback = true;
                 var want = direct && fallback;
                 if (!want) allWant = false;

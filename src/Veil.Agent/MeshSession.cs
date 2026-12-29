@@ -10,7 +10,18 @@ public sealed class MeshOptions
 {
     public string Interface { get; set; } = "";
     public string FallbackInterface { get; set; } = "";
+    public List<string> FallbackInterfaces { get; set; } = [];
     public List<MeshLink> Links { get; set; } = [];
+
+    public IEnumerable<string> AllFallbackInterfaces()
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrEmpty(FallbackInterface) && seen.Add(FallbackInterface))
+            yield return FallbackInterface;
+        foreach (var iface in FallbackInterfaces)
+            if (!string.IsNullOrEmpty(iface) && seen.Add(iface))
+                yield return iface;
+    }
 
     public bool Valid()
     {

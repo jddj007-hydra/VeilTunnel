@@ -72,6 +72,28 @@ ExecStopPost=-/usr/bin/ip -4 route del 10.60.2.0/24 dev mesh metric 42 proto 242
 4. 两侧分别检查 `ip route get 10.60.2.2`（西站换目标）并比对两个接口的 `wg show mesh transfer` 和 `wg show wg0 transfer`。从 LAN 设备双向 ping，再对授权测试机运行 iperf3 正反向测速。小包成功无法保证大包正常，另查 MTU、丢包与 CPU。
 5. 撤回时先停 Agent 并确认原路径恢复，必要时执行上面的精确删除命令。移除 Mesh 配置和测试 Peer。撤销配对只停止地址租约和首选路由，绝不会主动销毁系统中预配置的密钥。要彻底撤销访问还须撤销对应 WG Peer 和防火墙授权。无法保证已有 TCP 会话在切换时无感。
 
-## 4. 复现实验
+## 4. 与 HTTPS 443 VeilNet 协同兜底（可选）
+
+当跨站公网可能遇到 UDP 封锁或限速时，可在保留 `mesh`（`metric 42`）作为 P2P 直连主通道的同时，将 `VeilNet`（`h2://`、`h3://` 或 `https://` 自动降级）配置为 `RouteMetric: 500` 的 HTTPS 443 伪装兜底通道：
+
+```json
+{
+  "VeilAgent": {
+    "Mesh": {
+      "Interface": "mesh",
+      "FallbackInterfaces": ["wg1", "veil0"],
+      "Links": [
+        { "PublicKey": "<peer-pubkey>", "Probe": "10.221.0.1", "Subnets": ["192.168.121.0/24"] }
+      ]
+    }
+  }
+}
+```
+
+- `FallbackInterfaces` 允许同时列出多个合法兜底接口（兼容原单数 `FallbackInterface`）。只要主路由表中存在任意一个指定兜底接口且 `metric > 42`（如 `veil0 metric 500`），`mesh metric 42` 即可按探测状态安全安装/撤回。
+- OpenWrt 上验证：`ip -4 route show exact 192.168.121.0/24` 应同时看到 `dev mesh proto 242 metric 42`（主）和 `dev veil0 metric 500`（备）。
+- 回滚：停用 `veil0` 服务或从 `FallbackInterfaces` 移除 `veil0` 并重启独立 `veil-mesh-agent`，原有 `wg1`/`wg2` 链路保持不变。
+
+## 5. 复现实验
 
 在一次性 Ubuntu 运行器执行 [Mesh Linux 工作流](../.github/workflows/mesh.yml) 中的发布与测试步骤。[实验脚本](../scripts/mesh-lab.sh) 在独立网络命名空间中创建两台局域网主机、两台网关、两台 NAT 和一台中继。测试会模拟丢包、控制中断并验证两端实际路由。不要在生产机运行实验脚本。

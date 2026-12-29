@@ -26,9 +26,12 @@ internal sealed partial class TunnelClient
         _routes = new RoutePlanner(opt);
         if (TargetMatcher.IsNetwork(opt.Remote))
         {
-            if (!TargetMatcher.ValidNetwork(opt.Remote) || opt.VeilNet == null || !opt.IsRelayMode ||
-                string.IsNullOrWhiteSpace(opt.E2eToken) || opt.Insecure)
-                throw new ArgumentException("VeilNet requires net://name, site, E2E key, verified transport and veilNet config");
+            var verifiedTransport = RelayPolicy.IsEncrypted(opt.Server) && (!opt.Insecure || opt.Server.IsLoopback);
+            var hasAuth = opt.IsRelayMode
+                ? !string.IsNullOrWhiteSpace(opt.E2eToken)
+                : !string.IsNullOrWhiteSpace(opt.Token);
+            if (!TargetMatcher.ValidNetwork(opt.Remote) || opt.VeilNet == null || !hasAuth || !verifiedTransport)
+                throw new ArgumentException("VeilNet requires net://name, secret key, encrypted verified transport and veilNet config");
             _network = new VeilNetPlan(opt.VeilNet);
         }
         else if (opt.VeilNet != null) throw new ArgumentException("veilNet requires net://name");

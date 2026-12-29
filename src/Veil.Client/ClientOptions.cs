@@ -43,6 +43,7 @@ internal sealed class ClientOptions
     public Core.PaddingMode Padding { get; init; } = Core.PaddingMode.None;
     public string StreamContentType { get; init; } = Core.TrafficProfile.DefaultContentType;
     public Dictionary<string, string>? CustomHeaders { get; init; }
+    internal Func<Core.VeilNetPlan, CancellationToken, Task<Core.IPacketDevice>>? DeviceFactory { get; init; }
     public LogLevel LogLevel { get; init; } = LogLevel.Info;
     public string? Node { get; init; }
 }

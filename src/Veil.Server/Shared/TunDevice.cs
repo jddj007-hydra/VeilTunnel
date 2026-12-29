@@ -5,6 +5,8 @@ using System.Text;
 
 #if VEIL_CLIENT_CORE
 namespace Veil.Client.Core;
+#elif VEIL_SERVER_CORE
+namespace Veil.Server.Core;
 #else
 namespace Veil.Core;
 #endif
