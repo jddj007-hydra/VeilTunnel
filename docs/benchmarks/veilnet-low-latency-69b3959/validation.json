@@ -1,0 +1,466 @@
+{
+  "base": "69b3959bb381134fd59015bd1125981980fbe739",
+  "source": "uncommitted",
+  "dotnet": {
+    "passed": 190,
+    "failed": 0,
+    "skipped": 0,
+    "transport_samples": [
+      "quic/relay",
+      "mixed/relay",
+      "wss/direct",
+      "tcp/relay",
+      "tcp/punched",
+      "ws/punched",
+      "tls/relay",
+      "wss/punched"
+    ]
+  },
+  "python": 13,
+  "stress": {
+    "stalls": 400,
+    "return_or_cancel": 200,
+    "batches": 100,
+    "queue": 700
+  },
+  "go": {
+    "count": 3,
+    "race": 2,
+    "vet": true
+  },
+  "local_packages": {
+    "veilnet-agent-linux-musl-x64.tar.gz": "dfb545150b3553469c758158d1c8c807606d234d1f7bee6deac3102faf4e0b3c",
+    "veilnet-client-linux-musl-x64.tar.gz": "59f26b73b0ae6ab156a9a9ffd2661cc3a708ae47dcf2fe7e868f9257e9bdaa8e"
+  },
+  "packaged_rechecks": [
+    {
+      "source": "base",
+      "mode": "relay128",
+      "link": {
+        "delay": 5,
+        "rate": 1,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": null,
+      "inner_kbps": 0,
+      "inner_b_kbps": 0,
+      "phases": "max",
+      "payload_bytes": 262144,
+      "sent": 272,
+      "missed": 28,
+      "last_exit_s": 8.8233,
+      "p95_ms": 4097.751,
+      "ab_mbps": 0.5391,
+      "ba_mbps": 0.54
+    },
+    {
+      "source": "candidate",
+      "mode": "relay128",
+      "link": {
+        "delay": 5,
+        "rate": 1,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": null,
+      "inner_kbps": 650,
+      "inner_b_kbps": 650,
+      "phases": "max",
+      "payload_bytes": 262144,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": 0.314,
+      "p95_ms": 34.208,
+      "ab_mbps": 0.5542,
+      "ba_mbps": 0.5873
+    },
+    {
+      "source": "candidate",
+      "mode": "dgram",
+      "link": {
+        "delay": 5,
+        "rate": 32,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": null,
+      "inner_kbps": 27000,
+      "inner_b_kbps": 27000,
+      "phases": "pace24,max",
+      "payload_bytes": 8388608,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": 0.2138,
+      "p95_ms": 12.168,
+      "ab_mbps": 24.852,
+      "ba_mbps": 24.852
+    },
+    {
+      "source": "base",
+      "mode": "wg",
+      "link": {
+        "delay": 5,
+        "rate": 32,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": null,
+      "inner_kbps": 0,
+      "inner_b_kbps": 0,
+      "phases": "pace24,max",
+      "payload_bytes": 8388608,
+      "sent": 272,
+      "missed": 2,
+      "last_exit_s": null,
+      "p95_ms": 30.667,
+      "ab_mbps": 24.641,
+      "ba_mbps": 24.831
+    },
+    {
+      "source": "candidate",
+      "mode": "relay128",
+      "link": {
+        "delay": 5,
+        "rate": 4,
+        "rate_b": 32,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": null,
+      "inner_kbps": 1500,
+      "inner_b_kbps": 16000,
+      "phases": "max",
+      "payload_bytes": 524288,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": 0.214,
+      "p95_ms": 16.118,
+      "ab_mbps": 1.1265,
+      "ba_mbps": 15.0016
+    },
+    {
+      "source": "candidate",
+      "mode": "dgram",
+      "link": {
+        "delay": 5,
+        "rate": 4,
+        "rate_b": 32,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": null,
+      "inner_kbps": 2000,
+      "inner_b_kbps": 21000,
+      "phases": "max",
+      "payload_bytes": 524288,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": 0.2639,
+      "p95_ms": 15.311,
+      "ab_mbps": 1.4162,
+      "ba_mbps": 19.8951
+    },
+    {
+      "source": "base",
+      "mode": "relay128",
+      "link": {
+        "delay": 5,
+        "rate": 1,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": "fifo",
+      "inner_kbps": 650,
+      "inner_b_kbps": 650,
+      "phases": "max",
+      "payload_bytes": 262144,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": 0.364,
+      "p95_ms": 168.291,
+      "ab_mbps": 0.5995,
+      "ba_mbps": 0.5998
+    },
+    {
+      "source": "base",
+      "mode": "wg",
+      "link": {
+        "delay": 5,
+        "rate": 1,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": "codel",
+      "inner_kbps": 650,
+      "inner_b_kbps": 650,
+      "phases": "max",
+      "payload_bytes": 262144,
+      "sent": 272,
+      "missed": 20,
+      "last_exit_s": null,
+      "p95_ms": 52.945,
+      "ab_mbps": 0.5967,
+      "ba_mbps": 0.5972
+    },
+    {
+      "source": "candidate",
+      "mode": "dgram",
+      "link": {
+        "delay": 5,
+        "rate": 32,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": "native",
+      "inner_kbps": 27000,
+      "inner_b_kbps": 27000,
+      "phases": "max",
+      "payload_bytes": 8388608,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": 0.2138,
+      "p95_ms": 12.224,
+      "ab_mbps": 24.852,
+      "ba_mbps": 24.852
+    },
+    {
+      "source": "base",
+      "mode": "dgram",
+      "link": {
+        "delay": 5,
+        "rate": 32,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": "codel",
+      "inner_kbps": 27000,
+      "inner_b_kbps": 27000,
+      "phases": "max",
+      "payload_bytes": 8388608,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": 0.2138,
+      "p95_ms": 16.423,
+      "ab_mbps": 25.041,
+      "ba_mbps": 25.041
+    },
+    {
+      "source": "candidate",
+      "mode": "relay128",
+      "link": {
+        "delay": 5,
+        "rate": 1,
+        "cap": 128
+      },
+      "transport": "tcp",
+      "policy": null,
+      "inner_kbps": 650,
+      "inner_b_kbps": 650,
+      "phases": "max",
+      "payload_bytes": 262144,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": 0.314,
+      "p95_ms": 34.391,
+      "ab_mbps": 0.5727,
+      "ba_mbps": 0.5855
+    },
+    {
+      "source": "base",
+      "mode": "wg",
+      "link": {
+        "delay": 5,
+        "rate": 32,
+        "cap": 128
+      },
+      "transport": "tcp",
+      "policy": null,
+      "inner_kbps": 0,
+      "inner_b_kbps": 0,
+      "phases": "max",
+      "payload_bytes": 8388608,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": null,
+      "p95_ms": 32.877,
+      "ab_mbps": 24.368,
+      "ba_mbps": 25.129
+    },
+    {
+      "source": "candidate",
+      "mode": "relay512",
+      "link": {
+        "delay": 5,
+        "rate": 32,
+        "cap": 128
+      },
+      "transport": "udp",
+      "policy": null,
+      "inner_kbps": 24000,
+      "inner_b_kbps": 24000,
+      "phases": "max",
+      "payload_bytes": 8388608,
+      "sent": 272,
+      "missed": 0,
+      "last_exit_s": 0.2138,
+      "p95_ms": 14.896,
+      "ab_mbps": 22.088,
+      "ba_mbps": 22.088
+    }
+  ],
+  "native_gateway": {
+    "linux_x64": true,
+    "openwrt_x64": true,
+    "systemd": false,
+    "arm64_execution": false,
+    "windows_execution": false
+  },
+  "first_dual_nat_attempt": {
+    "status": "incomplete",
+    "stage": "WireGuard mesh reachability",
+    "reason": "wg missing from trusted paths",
+    "subsequent_environment": "Same helper made available in the private namespace at /usr/sbin/wg"
+  },
+  "paced_dual_nat": {
+    "tcp_frames": 565,
+    "max_echo_gap_seconds": 13.423,
+    "switch_to_h2_and_back": true,
+    "endpoint_kbps": 24000,
+    "queue_packets": 512,
+    "relay_seconds": [
+      17,
+      13
+    ],
+    "direct_seconds": [
+      12,
+      15
+    ],
+    "downloads": [
+      {
+        "path": "direct",
+        "bytes_per_second": 2574593,
+        "elapsed_seconds": 6.516453
+      },
+      {
+        "path": "relay-1",
+        "bytes_per_second": 2540642,
+        "elapsed_seconds": 6.603532
+      },
+      {
+        "path": "recovered-1",
+        "bytes_per_second": 2540403,
+        "elapsed_seconds": 6.604153
+      },
+      {
+        "path": "relay-2",
+        "bytes_per_second": 2540361,
+        "elapsed_seconds": 6.604262
+      },
+      {
+        "path": "recovered-2",
+        "bytes_per_second": 2541190,
+        "elapsed_seconds": 6.602109
+      }
+    ]
+  },
+  "dual_nat": {
+    "tcp_frames": 456,
+    "max_echo_gap_seconds": 13.326
+  },
+  "dual_nat_with_h2": {
+    "tcp_frames": 456,
+    "max_echo_gap_seconds": 13.418,
+    "switch_to_h2_and_back": true
+  },
+  "multisite": {
+    "full_seconds": 1800.5,
+    "mib": 9726,
+    "rounds": 1621,
+    "faults": 14,
+    "before_soak_seconds": [
+      4.25,
+      7.55
+    ],
+    "in_soak_seconds": [
+      1.25,
+      1.25,
+      1.25,
+      1.24,
+      1.25,
+      1.25,
+      1.25,
+      1.25,
+      1.25,
+      1.25,
+      1.24,
+      1.25,
+      1.25,
+      1.25
+    ],
+    "first": [
+      11,
+      475804,
+      692
+    ],
+    "last": [
+      11,
+      616080,
+      636
+    ],
+    "one_direction_downloads": [
+      {
+        "path": "VeilNet",
+        "direction": "ab",
+        "median_mbps": 916.56,
+        "avg_rtt_ms": 1.145,
+        "samples_mbps": [
+          884.62,
+          841.01,
+          916.56,
+          930.58,
+          962.04
+        ]
+      },
+      {
+        "path": "WireGuard",
+        "direction": "ab",
+        "median_mbps": 1053.2,
+        "avg_rtt_ms": 0.177,
+        "samples_mbps": [
+          1053.2,
+          812.71,
+          1078.05,
+          957.07,
+          1085.78
+        ]
+      },
+      {
+        "path": "VeilNet",
+        "direction": "ba",
+        "median_mbps": 886.75,
+        "avg_rtt_ms": 0.882,
+        "samples_mbps": [
+          858.48,
+          929.01,
+          886.75,
+          859.91,
+          952.98
+        ]
+      },
+      {
+        "path": "WireGuard",
+        "direction": "ba",
+        "median_mbps": 1076.67,
+        "avg_rtt_ms": 0.197,
+        "samples_mbps": [
+          1090.28,
+          1006.28,
+          1076.67,
+          1043.46,
+          1112.07
+        ]
+      }
+    ]
+  }
+}

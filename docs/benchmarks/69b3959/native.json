@@ -1,0 +1,114 @@
+{
+  "job_urls": {
+    "gateway (ubuntu-24.04-arm, arm64)": "https://github.com/jddj007-hydra/VeilTunnel/actions/runs/52537979853/job/162548088179",
+    "gateway (ubuntu-24.04, x64)": "https://github.com/jddj007-hydra/VeilTunnel/actions/runs/52537979853/job/162548088645",
+    "multisite": "https://github.com/jddj007-hydra/VeilTunnel/actions/runs/52537979895/job/162548088250",
+    "windows": "https://github.com/jddj007-hydra/VeilTunnel/actions/runs/52537979895/job/162548088632",
+    "linux": "https://github.com/jddj007-hydra/VeilTunnel/actions/runs/52537979895/job/162548088762"
+  },
+  "source": "69b3959bb381134fd59015bd1125981980fbe739",
+  "linux_tests": [
+    "Passed!  - Failed:     0, Passed:   160, Skipped:     0, Total:   160, Duration: 11 s - Veil.Tests.dll (net10.0)"
+  ],
+  "ci_soak": "Verified soak seconds=300.2 MiB=1452 faults=2 first=(11, 489392, 758) last=(11, 598992, 676)",
+  "local": {
+    "a->b": {
+      "VeilNet": {
+        "median_mbps": 698.7,
+        "mean_ms": 1.294,
+        "samples_mbps": [
+          688.87,
+          698.7,
+          770.39,
+          701.04,
+          691.2
+        ]
+      },
+      "WireGuard": {
+        "median_mbps": 1049.67,
+        "mean_ms": 0.414,
+        "samples_mbps": [
+          889.54,
+          951.82,
+          1155.14,
+          1049.67,
+          1056.55
+        ]
+      }
+    },
+    "b->a": {
+      "VeilNet": {
+        "median_mbps": 685.09,
+        "mean_ms": 1.394,
+        "samples_mbps": [
+          683.49,
+          769.49,
+          685.09,
+          631.73,
+          774.22
+        ]
+      },
+      "WireGuard": {
+        "median_mbps": 1032.98,
+        "mean_ms": 0.682,
+        "samples_mbps": [
+          1054.79,
+          1019.86,
+          1072.44,
+          891.07,
+          1032.98
+        ]
+      }
+    }
+  },
+  "github": {
+    "a->b": {
+      "VeilNet": {
+        "median_mbps": 180.02,
+        "mean_ms": 1.084,
+        "samples_mbps": [
+          141.89,
+          196.32,
+          175.41,
+          205.28,
+          180.02
+        ]
+      },
+      "WireGuard": {
+        "median_mbps": 994.99,
+        "mean_ms": 0.214,
+        "samples_mbps": [
+          950.5,
+          997.19,
+          961.58,
+          994.99,
+          1024.0
+        ]
+      }
+    },
+    "b->a": {
+      "VeilNet": {
+        "median_mbps": 170.34,
+        "mean_ms": 0.641,
+        "samples_mbps": [
+          168.5,
+          170.34,
+          190.44,
+          197.8,
+          170.24
+        ]
+      },
+      "WireGuard": {
+        "median_mbps": 987.71,
+        "mean_ms": 0.155,
+        "samples_mbps": [
+          959.74,
+          949.02,
+          1049.43,
+          987.71,
+          1016.02
+        ]
+      }
+    }
+  }
+}

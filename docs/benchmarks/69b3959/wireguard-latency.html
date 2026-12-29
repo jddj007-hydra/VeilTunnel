@@ -1,0 +1,167 @@
+<div id="veil-rtt-69b3959" lang="zh-CN">
+  <style>
+    #veil-rtt-69b3959 {
+      color-scheme: light dark;
+      color: var(--foreground, CanvasText);
+      font-family: system-ui, sans-serif;
+      font-size: var(--font-size-base, 14px);
+      line-height: 1.5;
+      container-type: inline-size;
+      max-width: 60rem;
+      margin-inline: auto;
+      --rail: color-mix(in srgb, var(--foreground, CanvasText) 8%, transparent);
+      --wg: var(--viz-series-1, LinkText);
+      --direct: var(--viz-series-2, color-mix(in srgb, LinkText 48%, CanvasText));
+      --relay: var(--viz-series-3, color-mix(in srgb, CanvasText 64%, Canvas));
+    }
+    #veil-rtt-69b3959 .rtt-top { padding-inline-end: 86px; margin-block-end: 1rem; }
+    #veil-rtt-69b3959 .rtt-top h2 { margin: 0 0 .2rem; font-size: 1.15em; font-weight: 550; }
+    #veil-rtt-69b3959 .rtt-choices { display: flex; flex-wrap: wrap; gap: .65rem; align-items: flex-end; }
+    #veil-rtt-69b3959 .rtt-picker { min-width: 0; flex: 1 1 8rem; }
+    #veil-rtt-69b3959 .rtt-picker:first-child { flex: 1.6 1 12rem; }
+    #veil-rtt-69b3959 .rtt-chart { margin-block: 1rem .65rem; font-variant-numeric: tabular-nums; }
+    #veil-rtt-69b3959 .rtt-line { display: grid; grid-template-columns: minmax(133px, 1.35fr) minmax(140px, 2.7fr) minmax(84px, .8fr) minmax(86px, .9fr); gap: .65rem; align-items: center; padding-block: .72rem; }
+    #veil-rtt-69b3959 .rtt-line + .rtt-line { border-top: 1px solid var(--border, var(--rail)); }
+    #veil-rtt-69b3959 .rtt-header { font-size: .9em; font-weight: 500; }
+    #veil-rtt-69b3959 .rtt-path { overflow-wrap: anywhere; font-weight: 500; }
+    #veil-rtt-69b3959 .rtt-value { text-align: end; white-space: nowrap; }
+    #veil-rtt-69b3959 .rtt-marker { display: grid; grid-template-columns: 1fr 6.2ch; align-items: center; gap: .65rem; }
+    #veil-rtt-69b3959 .rtt-track { background: var(--rail); height: .8rem; border-radius: 3px; }
+    #veil-rtt-69b3959 .rtt-bar { display: block; height: 100%; border-radius: 3px; }
+    #veil-rtt-69b3959 .rtt-small { display: none; }
+    #veil-rtt-69b3959 .rtt-note { font-size: .88em; overflow-wrap: anywhere; }
+    @container (max-width: 485px) {
+      #veil-rtt-69b3959 .rtt-line { grid-template-columns: 1fr 1fr; gap: .3rem .6rem; }
+      #veil-rtt-69b3959 .rtt-header { display: none; }
+      #veil-rtt-69b3959 .rtt-line .rtt-path { grid-column: 1 / -1; }
+      #veil-rtt-69b3959 .rtt-marker { grid-column: 1 / -1; grid-template-columns: 1fr 9.5ch; }
+      #veil-rtt-69b3959 .rtt-small { display: inline; }
+      #veil-rtt-69b3959 .rtt-line > .rtt-value { font-size: .9em; }
+      #veil-rtt-69b3959 .rtt-line > .rtt-value:nth-child(3) { text-align: start; }
+    }
+  </style>
+  <div class="rtt-top">
+    <h2>UDP 往返延迟对比</h2>
+    <div class="rtt-note">本机隔离测试 · 每向 32 Mbit/s · 单程增加 5 ms</div>
+  </div>
+  <div class="rtt-choices">
+    <div class="rtt-picker">
+      <label class="form-label" for="veil-stage">双向 TCP 负载</label>
+      <select class="form-select" id="veil-stage">
+        <option value="idle56">空闲 · 56 B 探测</option>
+        <option value="idle1092">空闲 · 1092 B 探测</option>
+        <option value="steady">均匀 · 16 Mbit/s</option>
+        <option value="half">突发 · 16 Mbit/s</option>
+        <option value="pace20">均匀 · 20 Mbit/s</option>
+        <option value="pace24">均匀 · 24 Mbit/s</option>
+        <option value="max" selected>满载 · 不限发送速率</option>
+      </select>
+    </div>
+    <div class="rtt-picker">
+      <label class="form-label" for="veil-metric">往返延迟</label>
+      <select class="form-select" id="veil-metric">
+        <option value="p50">中位数</option>
+        <option value="p95" selected>P95</option>
+        <option value="p99">P99</option>
+        <option value="max">最大值</option>
+      </select>
+    </div>
+    <div class="rtt-picker">
+      <label class="form-label" for="veil-round">测试顺序</label>
+      <select class="form-select" id="veil-round">
+        <option value="both">两轮合并</option>
+        <option value="first">正序</option>
+        <option value="second">反序</option>
+      </select>
+    </div>
+  </div>
+  <div class="rtt-chart tabular-nums" aria-live="polite" id="veil-current">
+    <div class="rtt-line rtt-header">
+      <div>传输路径</div>
+      <div id="veil-metric-name">P95 · ms</div>
+      <div class="rtt-value">未回 / 总数</div>
+      <div class="rtt-value">每向 Mbit/s</div>
+    </div>
+    <div id="veil-rows"></div>
+  </div>
+  <div class="rtt-note" id="veil-caption"></div>
+  <template id="veil-protocol-row">
+    <div class="rtt-line">
+      <div class="rtt-path"></div>
+      <div class="rtt-marker">
+        <div class="rtt-track" aria-hidden="true"><span class="rtt-bar"></span></div>
+        <div class="rtt-value"><span class="rtt-ms"></span><span class="rtt-small"> ms</span></div>
+      </div>
+      <div class="rtt-value"><span class="rtt-small">未回 </span><span class="rtt-lost"></span></div>
+      <div class="rtt-value"><span class="rtt-small">每向 </span><span class="rtt-rate"></span><span class="rtt-small"> Mb/s</span></div>
+    </div>
+  </template>
+  <script type="application/json" id="veil-rtt-data">
+  {"idle56":{"wg":[{"p50":10.835,"p95":15.49,"p99":17.724,"max":19.112,"lost":0,"sent":400,"mbps":null},{"p50":10.518,"p95":13.486,"p99":14.743,"max":17.403,"lost":0,"sent":200,"mbps":null},{"p50":11.927,"p95":16.479,"p99":18.515,"max":19.112,"lost":0,"sent":200,"mbps":null}],"dgram":[{"p50":12.052,"p95":29.282,"p99":44.715,"max":52.071,"lost":0,"sent":400,"mbps":null},{"p50":11.501,"p95":11.988,"p99":12.127,"max":13.048,"lost":0,"sent":200,"mbps":null},{"p50":15.733,"p95":35.941,"p99":47.118,"max":52.071,"lost":0,"sent":200,"mbps":null}],"stream":[{"p50":11.488,"p95":14.735,"p99":16.883,"max":17.813,"lost":0,"sent":400,"mbps":null},{"p50":11.351,"p95":11.61,"p99":11.709,"max":12.224,"lost":0,"sent":200,"mbps":null},{"p50":11.913,"p95":16.118,"p99":16.926,"max":17.813,"lost":0,"sent":200,"mbps":null}],"relay32":[{"p50":12.098,"p95":15.893,"p99":22.262,"max":29.464,"lost":0,"sent":400,"mbps":null},{"p50":11.57,"p95":12.117,"p99":12.272,"max":12.452,"lost":0,"sent":200,"mbps":null},{"p50":12.499,"p95":18.889,"p99":24.605,"max":29.464,"lost":0,"sent":200,"mbps":null}],"relay64":[{"p50":12.072,"p95":12.522,"p99":13.114,"max":13.913,"lost":0,"sent":400,"mbps":null},{"p50":12.166,"p95":12.65,"p99":13.609,"max":13.913,"lost":0,"sent":200,"mbps":null},{"p50":11.901,"p95":12.491,"p99":12.728,"max":13.114,"lost":0,"sent":200,"mbps":null}],"relay128":[{"p50":11.962,"p95":12.534,"p99":12.819,"max":13.574,"lost":0,"sent":400,"mbps":null},{"p50":12.215,"p95":12.615,"p99":12.819,"max":12.916,"lost":0,"sent":200,"mbps":null},{"p50":11.58,"p95":12.167,"p99":12.365,"max":13.574,"lost":0,"sent":200,"mbps":null}],"relay256":[{"p50":12.418,"p95":22.898,"p99":28.059,"max":34.255,"lost":0,"sent":400,"mbps":null},{"p50":14.456,"p95":24.905,"p99":30.699,"max":34.255,"lost":0,"sent":200,"mbps":null},{"p50":12.013,"p95":12.604,"p99":15.562,"max":22.716,"lost":0,"sent":200,"mbps":null}],"relay512":[{"p50":11.897,"p95":15.153,"p99":21.605,"max":33.342,"lost":0,"sent":400,"mbps":null},{"p50":12.25,"p95":18.521,"p99":25.765,"max":33.342,"lost":0,"sent":200,"mbps":null},{"p50":11.465,"p95":12.082,"p99":12.185,"max":12.986,"lost":0,"sent":200,"mbps":null}]},"idle1092":{"wg":[{"p50":11.443,"p95":16.149,"p99":18.8,"max":24.025,"lost":0,"sent":400,"mbps":null},{"p50":11.042,"p95":13.465,"p99":16.489,"max":17.306,"lost":0,"sent":200,"mbps":null},{"p50":12.415,"p95":17.059,"p99":20.035,"max":24.025,"lost":0,"sent":200,"mbps":null}],"dgram":[{"p50":12.57,"p95":23.213,"p99":30.634,"max":36.835,"lost":0,"sent":400,"mbps":null},{"p50":12.127,"p95":12.455,"p99":12.626,"max":12.706,"lost":0,"sent":200,"mbps":null},{"p50":16.034,"p95":26.822,"p99":31.604,"max":36.835,"lost":0,"sent":200,"mbps":null}],"stream":[{"p50":12.194,"p95":15.751,"p99":18.13,"max":19.851,"lost":0,"sent":400,"mbps":null},{"p50":12.098,"p95":12.496,"p99":12.801,"max":14.255,"lost":0,"sent":200,"mbps":null},{"p50":12.511,"p95":16.472,"p99":19.327,"max":19.851,"lost":0,"sent":200,"mbps":null}],"relay32":[{"p50":12.529,"p95":22.604,"p99":29.122,"max":44.616,"lost":0,"sent":400,"mbps":null},{"p50":12.025,"p95":12.431,"p99":12.577,"max":12.627,"lost":0,"sent":200,"mbps":null},{"p50":13.979,"p95":25.539,"p99":32.967,"max":44.616,"lost":0,"sent":200,"mbps":null}],"relay64":[{"p50":12.49,"p95":13.434,"p99":16.771,"max":18.364,"lost":0,"sent":400,"mbps":null},{"p50":12.686,"p95":15.121,"p99":17.129,"max":18.364,"lost":0,"sent":200,"mbps":null},{"p50":12.282,"p95":12.696,"p99":12.916,"max":13.249,"lost":0,"sent":200,"mbps":null}],"relay128":[{"p50":12.33,"p95":12.963,"p99":13.363,"max":15.612,"lost":0,"sent":400,"mbps":null},{"p50":12.7,"p95":13.105,"p99":13.594,"max":15.612,"lost":0,"sent":200,"mbps":null},{"p50":11.925,"p95":12.354,"p99":12.459,"max":12.495,"lost":0,"sent":200,"mbps":null}],"relay256":[{"p50":12.737,"p95":27.324,"p99":36.308,"max":39.962,"lost":0,"sent":400,"mbps":null},{"p50":16.973,"p95":33.462,"p99":37.457,"max":39.962,"lost":0,"sent":200,"mbps":null},{"p50":12.348,"p95":12.784,"p99":12.951,"max":13.392,"lost":0,"sent":200,"mbps":null}],"relay512":[{"p50":12.306,"p95":12.892,"p99":13.27,"max":13.738,"lost":0,"sent":400,"mbps":null},{"p50":12.572,"p95":13.067,"p99":13.52,"max":13.738,"lost":0,"sent":200,"mbps":null},{"p50":11.986,"p95":12.443,"p99":12.67,"max":12.949,"lost":0,"sent":200,"mbps":null}]},"steady":{"wg":[{"p50":11.368,"p95":17.076,"p99":25.045,"max":35.497,"lost":0,"sent":544,"mbps":15.977},{"p50":10.944,"p95":13.765,"p99":21.598,"max":31.976,"lost":0,"sent":272,"mbps":15.983},{"p50":12.578,"p95":18.682,"p99":27.591,"max":35.497,"lost":0,"sent":272,"mbps":15.97}],"dgram":[{"p50":12.82,"p95":28.983,"p99":35.632,"max":53.146,"lost":0,"sent":544,"mbps":15.905},{"p50":11.278,"p95":11.936,"p99":13.403,"max":14.858,"lost":0,"sent":272,"mbps":15.983},{"p50":20.005,"p95":32.784,"p99":41.747,"max":53.146,"lost":0,"sent":272,"mbps":15.827}],"stream":[{"p50":17.746,"p95":41.157,"p99":52.177,"max":77.241,"lost":0,"sent":544,"mbps":15.982},{"p50":13.162,"p95":37.678,"p99":65.668,"max":77.241,"lost":0,"sent":272,"mbps":15.983},{"p50":24.119,"p95":41.589,"p99":49.273,"max":52.177,"lost":0,"sent":272,"mbps":15.98}],"relay32":[{"p50":15.315,"p95":27.86,"p99":31.841,"max":45.916,"lost":2,"sent":544,"mbps":15.639},{"p50":12.037,"p95":16.46,"p99":19.851,"max":20.857,"lost":0,"sent":272,"mbps":15.983},{"p50":19.876,"p95":30.793,"p99":39.55,"max":45.916,"lost":2,"sent":272,"mbps":15.294}],"relay64":[{"p50":20.958,"p95":50.491,"p99":66.055,"max":75.129,"lost":3,"sent":544,"mbps":15.97},{"p50":14.827,"p95":24.106,"p99":29.584,"max":30.273,"lost":0,"sent":272,"mbps":15.97},{"p50":29.294,"p95":56.056,"p99":67.607,"max":75.129,"lost":3,"sent":272,"mbps":15.971}],"relay128":[{"p50":15.711,"p95":28.397,"p99":60.569,"max":82.901,"lost":1,"sent":544,"mbps":15.978},{"p50":17.234,"p95":27.64,"p99":42.829,"max":53.589,"lost":0,"sent":272,"mbps":15.982},{"p50":14.051,"p95":33.519,"p99":68.667,"max":82.901,"lost":1,"sent":272,"mbps":15.975}],"relay256":[{"p50":13.661,"p95":22.772,"p99":27.543,"max":31.519,"lost":0,"sent":544,"mbps":15.98},{"p50":16.99,"p95":24.765,"p99":30.481,"max":31.519,"lost":0,"sent":272,"mbps":15.977},{"p50":11.454,"p95":17.533,"p99":19.16,"max":19.95,"lost":0,"sent":272,"mbps":15.983}],"relay512":[{"p50":15.677,"p95":62.439,"p99":105.895,"max":156.949,"lost":0,"sent":544,"mbps":15.977},{"p50":15.6,"p95":79.396,"p99":115.131,"max":156.949,"lost":0,"sent":272,"mbps":15.982},{"p50":15.829,"p95":25.265,"p99":34.67,"max":46.436,"lost":0,"sent":272,"mbps":15.973}]},"half":{"wg":[{"p50":21.701,"p95":44.455,"p99":47.266,"max":61.4,"lost":4,"sent":544,"mbps":15.996},{"p50":20.926,"p95":44.449,"p99":46.934,"max":47.897,"lost":4,"sent":272,"mbps":15.999},{"p50":22.63,"p95":44.59,"p99":49.435,"max":61.4,"lost":0,"sent":272,"mbps":15.993}],"dgram":[{"p50":33.667,"p95":66.192,"p99":92.778,"max":119.524,"lost":2,"sent":544,"mbps":15.986},{"p50":26.986,"p95":53.592,"p99":75.255,"max":119.524,"lost":0,"sent":272,"mbps":15.997},{"p50":40.422,"p95":74.471,"p99":92.956,"max":97.996,"lost":2,"sent":272,"mbps":15.975}],"stream":[{"p50":35.381,"p95":58.534,"p99":78.486,"max":88.508,"lost":1,"sent":544,"mbps":15.991},{"p50":33.178,"p95":55.005,"p99":58.76,"max":59.833,"lost":0,"sent":272,"mbps":15.998},{"p50":37.526,"p95":62.436,"p99":87.424,"max":88.508,"lost":1,"sent":272,"mbps":15.985}],"relay32":[{"p50":17.575,"p95":31.947,"p99":38.592,"max":51.194,"lost":5,"sent":544,"mbps":14.065},{"p50":14.358,"p95":21.12,"p99":24.624,"max":26.95,"lost":0,"sent":272,"mbps":15.95},{"p50":21.834,"p95":35.98,"p99":43.045,"max":51.194,"lost":5,"sent":272,"mbps":12.179}],"relay64":[{"p50":27.785,"p95":52.84,"p99":61.006,"max":63.208,"lost":2,"sent":544,"mbps":15.97},{"p50":27.37,"p95":52.502,"p99":58.184,"max":61.165,"lost":1,"sent":272,"mbps":15.95},{"p50":28.148,"p95":53.512,"p99":62.064,"max":63.208,"lost":1,"sent":272,"mbps":15.99}],"relay128":[{"p50":51.277,"p95":94.267,"p99":107.585,"max":117.721,"lost":4,"sent":544,"mbps":15.757},{"p50":47.486,"p95":88.647,"p99":105.873,"max":117.721,"lost":4,"sent":272,"mbps":15.52},{"p50":54.318,"p95":98.878,"p99":110.334,"max":115.29,"lost":0,"sent":272,"mbps":15.994}],"relay256":[{"p50":49.97,"p95":96.226,"p99":123.704,"max":192.905,"lost":0,"sent":544,"mbps":15.971},{"p50":48.055,"p95":93.13,"p99":103.116,"max":114.829,"lost":0,"sent":272,"mbps":15.997},{"p50":51.549,"p95":97.771,"p99":143.996,"max":192.905,"lost":0,"sent":272,"mbps":15.946}],"relay512":[{"p50":52.321,"p95":100.974,"p99":127.688,"max":154.602,"lost":0,"sent":544,"mbps":15.995},{"p50":58.848,"p95":112.021,"p99":137.586,"max":154.602,"lost":0,"sent":272,"mbps":15.995},{"p50":46.924,"p95":93.656,"p99":100.431,"max":103.744,"lost":0,"sent":272,"mbps":15.996}]},"pace20":{"wg":[{"p50":11.947,"p95":16.587,"p99":23.477,"max":52.595,"lost":0,"sent":544,"mbps":19.957},{"p50":11.515,"p95":15.466,"p99":17.294,"max":23.449,"lost":0,"sent":272,"mbps":19.966},{"p50":12.542,"p95":19.146,"p99":30.851,"max":52.595,"lost":0,"sent":272,"mbps":19.947}],"dgram":[{"p50":15.611,"p95":39.927,"p99":92.465,"max":136.476,"lost":0,"sent":544,"mbps":19.702},{"p50":11.82,"p95":14.749,"p99":16.652,"max":18.868,"lost":0,"sent":272,"mbps":19.978},{"p50":25.001,"p95":51.123,"p99":101.784,"max":136.476,"lost":0,"sent":272,"mbps":19.425}],"stream":[{"p50":35.764,"p95":81.51,"p99":109.596,"max":134.269,"lost":1,"sent":544,"mbps":19.539},{"p50":52.283,"p95":95.275,"p99":122.964,"max":134.269,"lost":0,"sent":272,"mbps":19.127},{"p50":27.916,"p95":46.469,"p99":67.214,"max":80.573,"lost":1,"sent":272,"mbps":19.95}],"relay32":[{"p50":18.598,"p95":38.493,"p99":47.923,"max":59.777,"lost":4,"sent":544,"mbps":14.766},{"p50":15.829,"p95":22.066,"p99":25.32,"max":30.042,"lost":1,"sent":272,"mbps":19.965},{"p50":24.703,"p95":43.609,"p99":52.343,"max":59.777,"lost":3,"sent":272,"mbps":9.567}],"relay64":[{"p50":16.697,"p95":39.721,"p99":51.689,"max":60.335,"lost":1,"sent":544,"mbps":19.973},{"p50":14.267,"p95":20.904,"p99":25.281,"max":28.593,"lost":0,"sent":272,"mbps":19.973},{"p50":20.05,"p95":44.722,"p99":54.715,"max":60.335,"lost":1,"sent":272,"mbps":19.974}],"relay128":[{"p50":22.261,"p95":69.644,"p99":91.082,"max":106.459,"lost":4,"sent":544,"mbps":19.97},{"p50":25.285,"p95":66.897,"p99":81.877,"max":88.186,"lost":3,"sent":272,"mbps":19.963},{"p50":12.419,"p95":70.784,"p99":95.774,"max":106.459,"lost":1,"sent":272,"mbps":19.977}],"relay256":[{"p50":25.291,"p95":100.488,"p99":129.946,"max":160.222,"lost":0,"sent":544,"mbps":19.966},{"p50":19.797,"p95":38.918,"p99":50.198,"max":67.972,"lost":0,"sent":272,"mbps":19.968},{"p50":39.328,"p95":118.151,"p99":139.848,"max":160.222,"lost":0,"sent":272,"mbps":19.965}],"relay512":[{"p50":17.682,"p95":160.549,"p99":214.4,"max":235.709,"lost":0,"sent":544,"mbps":19.87},{"p50":12.231,"p95":15.254,"p99":18.052,"max":22.062,"lost":0,"sent":272,"mbps":19.978},{"p50":77.175,"p95":189.52,"p99":224.419,"max":235.709,"lost":0,"sent":272,"mbps":19.762}]},"pace24":{"wg":[{"p50":12.418,"p95":20.076,"p99":26.449,"max":30.171,"lost":0,"sent":544,"mbps":23.975},{"p50":11.357,"p95":13.632,"p99":15.968,"max":16.44,"lost":0,"sent":272,"mbps":23.975},{"p50":14.955,"p95":22.964,"p99":29.314,"max":30.171,"lost":0,"sent":272,"mbps":23.975}],"dgram":[{"p50":17.118,"p95":32.967,"p99":41.307,"max":53.479,"lost":0,"sent":544,"mbps":23.957},{"p50":13.38,"p95":16.718,"p99":18.156,"max":19.567,"lost":0,"sent":272,"mbps":23.971},{"p50":23.895,"p95":35.608,"p99":46.707,"max":53.479,"lost":0,"sent":272,"mbps":23.942}],"stream":[{"p50":43.882,"p95":87.844,"p99":115.341,"max":142.723,"lost":3,"sent":544,"mbps":19.682},{"p50":41.005,"p95":93.729,"p99":121.015,"max":142.723,"lost":2,"sent":272,"mbps":20.296},{"p50":46.099,"p95":86.404,"p99":106.128,"max":126.049,"lost":1,"sent":272,"mbps":19.067}],"relay32":[{"p50":22.589,"p95":54.122,"p99":77.228,"max":153.493,"lost":7,"sent":544,"mbps":11.071},{"p50":20.339,"p95":40.849,"p99":50.137,"max":73.368,"lost":2,"sent":272,"mbps":13.799},{"p50":26.254,"p95":64.904,"p99":82.274,"max":153.493,"lost":5,"sent":272,"mbps":8.343}],"relay64":[{"p50":33.584,"p95":55.951,"p99":72.22,"max":94.291,"lost":4,"sent":544,"mbps":17.126},{"p50":34.69,"p95":60.619,"p99":74.251,"max":94.291,"lost":2,"sent":272,"mbps":17.26},{"p50":32.628,"p95":54.196,"p99":70.462,"max":75.808,"lost":2,"sent":272,"mbps":16.992}],"relay128":[{"p50":51.445,"p95":104.534,"p99":133.205,"max":167.995,"lost":1,"sent":544,"mbps":20.111},{"p50":48.657,"p95":79.123,"p99":91.299,"max":100.505,"lost":1,"sent":272,"mbps":20.175},{"p50":53.823,"p95":122.27,"p99":155.736,"max":167.995,"lost":0,"sent":272,"mbps":20.047}],"relay256":[{"p50":70.506,"p95":162.647,"p99":198.892,"max":234.723,"lost":0,"sent":544,"mbps":21.748},{"p50":38.813,"p95":62.344,"p99":75.186,"max":78.748,"lost":0,"sent":272,"mbps":23.946},{"p50":126.586,"p95":182.239,"p99":209.334,"max":234.723,"lost":0,"sent":272,"mbps":19.55}],"relay512":[{"p50":136.397,"p95":226.814,"p99":263.81,"max":321.695,"lost":0,"sent":544,"mbps":23.616},{"p50":136.575,"p95":216.237,"p99":281.619,"max":321.695,"lost":0,"sent":272,"mbps":23.674},{"p50":134.792,"p95":231.623,"p99":262.59,"max":296.884,"lost":0,"sent":272,"mbps":23.557}]},"max":{"wg":[{"p50":29.662,"p95":35.234,"p99":38.73,"max":47.897,"lost":0,"sent":544,"mbps":24.846},{"p50":28.991,"p95":32.236,"p99":33.224,"max":33.546,"lost":0,"sent":272,"mbps":24.708},{"p50":30.661,"p95":36.829,"p99":42.775,"max":47.897,"lost":0,"sent":272,"mbps":24.985}],"dgram":[{"p50":33.72,"p95":47.086,"p99":51.097,"max":60.545,"lost":1,"sent":544,"mbps":25.263},{"p50":29.328,"p95":39.173,"p99":42.88,"max":47.749,"lost":1,"sent":272,"mbps":24.944},{"p50":36.628,"p95":49.171,"p99":52.989,"max":60.545,"lost":0,"sent":272,"mbps":25.582}],"stream":[{"p50":48.592,"p95":94.16,"p99":111.472,"max":133.831,"lost":0,"sent":544,"mbps":18.936},{"p50":63.616,"p95":106.237,"p99":116.832,"max":133.831,"lost":0,"sent":272,"mbps":18.659},{"p50":44.107,"p95":75.784,"p99":87.62,"max":88.352,"lost":0,"sent":272,"mbps":19.212}],"relay32":[{"p50":20.684,"p95":56.981,"p99":91.355,"max":132.05,"lost":11,"sent":544,"mbps":13.37},{"p50":27.377,"p95":68.725,"p99":111.834,"max":132.05,"lost":9,"sent":272,"mbps":10.468},{"p50":18.815,"p95":29.844,"p99":45.837,"max":49.623,"lost":2,"sent":272,"mbps":16.271}],"relay64":[{"p50":33.795,"p95":63.788,"p99":96.599,"max":138.534,"lost":6,"sent":544,"mbps":16.162},{"p50":31.7,"p95":53.535,"p99":67.914,"max":73.293,"lost":2,"sent":272,"mbps":17.186},{"p50":35.85,"p95":76.594,"p99":104.77,"max":138.534,"lost":4,"sent":272,"mbps":15.138}],"relay128":[{"p50":77.633,"p95":171.023,"p99":197.453,"max":239.901,"lost":0,"sent":544,"mbps":16.61},{"p50":54.693,"p95":88.667,"p99":102.144,"max":106.944,"lost":0,"sent":272,"mbps":16.619},{"p50":140.018,"p95":177.886,"p99":212.992,"max":239.901,"lost":0,"sent":272,"mbps":16.6}],"relay256":[{"p50":113.948,"p95":195.717,"p99":255.335,"max":332.332,"lost":6,"sent":544,"mbps":17.808},{"p50":120.717,"p95":210.603,"p99":301.382,"max":332.332,"lost":1,"sent":272,"mbps":19.055},{"p50":103.446,"p95":170.578,"p99":206.439,"max":250.21,"lost":5,"sent":272,"mbps":16.562}],"relay512":[{"p50":227.941,"p95":445.254,"p99":508.29,"max":602.859,"lost":1,"sent":544,"mbps":20.073},{"p50":223.379,"p95":418.981,"p99":470.98,"max":499.419,"lost":0,"sent":272,"mbps":20.282},{"p50":230.595,"p95":480.667,"p99":536.417,"max":602.859,"lost":1,"sent":272,"mbps":19.864}]}}
+  </script>
+  <script>
+  (() => {
+    const root = document.getElementById('veil-rtt-69b3959')
+    const byId = id => root.querySelector('#veil-' + id)
+    const data = JSON.parse(byId('rtt-data').textContent)
+    const controls = ['stage', 'metric', 'round']
+    const paths = [
+      ['wg', 'WireGuard', 'wg'],
+      ['dgram', '直连 DATAGRAM', 'direct'],
+      ['stream', '直连可靠流', 'direct'],
+      ['relay32', 'H3 · 32 包', 'relay'],
+      ['relay64', 'H3 · 64 包', 'relay'],
+      ['relay128', 'H3 · 128 包', 'relay'],
+      ['relay256', 'H3 · 256 包', 'relay'],
+      ['relay512', 'H3 · 512 包', 'relay']
+    ]
+    function render() {
+      const results = data[byId('stage').value]
+      const metric = byId('metric').value
+      const run = byId('round').selectedIndex
+      const choose = key => results[key][run]
+      const max = Math.max(...paths.map(([key]) => choose(key)[metric]))
+      const baseline = choose('wg')[metric]
+      const rows = byId('rows')
+      rows.replaceChildren()
+      byId('metric-name').textContent = byId('metric').selectedOptions[0].textContent + ' · ms'
+      for (const [key, name, color] of paths) {
+        const row = byId('protocol-row').content.firstElementChild.cloneNode(true)
+        const node = tag => row.querySelector('.rtt-' + tag)
+        const record = choose(key)
+        const value = record[metric]
+        const delta = value - baseline
+        node('path').textContent = name
+        node('ms').textContent = value.toFixed(1)
+        node('bar').style.width = (100 * value / max) + '%'
+        node('bar').style.background = 'var(--' + color + ')'
+        node('lost').textContent = record.lost + ' / ' + record.sent
+        node('rate').textContent = record.mbps == null ? '—' : record.mbps.toFixed(1)
+        const comparison = key === 'wg' ? '比较基准' : '相对 WireGuard ' + (delta > 0 ? '+' : '') + delta.toFixed(1) + ' ms'
+        node('marker').setAttribute('data-tooltip', name + ' · ' + comparison)
+        row.setAttribute('aria-label', name + '，' + value.toFixed(1) + ' 毫秒，' + comparison + '，未回 ' + record.lost + ' 次')
+        rows.append(row)
+      }
+      byId('caption').textContent = byId('stage').value.startsWith('idle') ?
+        '单调时钟计时 · 仅统计收到的回复 · H3 标注发送队列上限，默认 128 包' :
+        '仅统计收到的回复 · 吞吐取两向接收均值 · H3 标注发送队列上限，默认 128 包'
+    }
+    function applyState(s) {
+      const saved = s?.modelContent
+      for (const id of controls) {
+        if (saved && [...byId(id).options].some(o => o.value === saved[id])) byId(id).value = saved[id]
+      }
+      render()
+    }
+    for (const id of controls) byId(id).addEventListener('change', () => {
+      render()
+      const modelContent = Object.fromEntries(controls.map(key => [key, byId(key).value]))
+      window.openai?.setWidgetState?.({ modelContent, privateContent: null })?.catch(() => {})
+    })
+    window.addEventListener('openai:set_globals', event => {
+      if (event.detail?.globals?.widgetState) applyState(event.detail.globals.widgetState)
+    })
+    applyState(window.openai?.widgetState)
+  })()
+  </script>
+</div>
