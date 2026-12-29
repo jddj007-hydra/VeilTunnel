@@ -70,6 +70,15 @@ public sealed class VeilRelayMiddleware
 
         if (!context.WebSockets.IsWebSocketRequest)
         {
+            if (HttpStreamServer.IsTunnelStreamRequest(context))
+            {
+                var streamIp = VeilMiddleware.GetClientIp(context);
+                await HttpStreamServer.PrepareStreamResponseAsync(context).ConfigureAwait(false);
+                var streamLink = new StreamLink(context.Request.Body, context.Response.Body, flushOnSend: true);
+                await ServeAsync(streamLink, streamIp, context.RequestAborted).ConfigureAwait(false);
+                return;
+            }
+
             if (opts.FallbackToNextMiddleware || !string.IsNullOrWhiteSpace(opts.FallbackUrl))
             {
                 if (_hasNext)

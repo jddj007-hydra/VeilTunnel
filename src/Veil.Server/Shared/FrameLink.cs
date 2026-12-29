@@ -52,16 +52,44 @@ internal sealed class WebSocketLink(WebSocket socket) : IFrameLink
 internal sealed class OutboundLink(bool insecure) : IAsyncDisposable
 {
     public IFrameLink? Link { get; private set; }
+    public string? NegotiatedTransport { get; private set; }
+
     public async Task<IFrameLink> ConnectAsync(Uri uri, CancellationToken ct)
     {
         if (Link != null) throw new InvalidOperationException("Already connected");
-        if (uri.Scheme is not ("ws" or "wss")) return Link = await StreamLink.DialAsync(uri, insecure, ct);
+
+        if (uri.Scheme is "ws" or "wss")
+        {
+            NegotiatedTransport = uri.Scheme;
+            return Link = await DialWebSocketAsync(uri, insecure, ct).ConfigureAwait(false);
+        }
+
+        if (RelayPolicy.IsHttpStream(uri))
+        {
+            var (httpLink, transport) = await HttpStreamLink.DialAsync(uri, insecure, ct).ConfigureAwait(false);
+            NegotiatedTransport = transport;
+            return Link = httpLink;
+        }
+
+        NegotiatedTransport = uri.Scheme;
+        return Link = await StreamLink.DialAsync(uri, insecure, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<IFrameLink> DialWebSocketAsync(Uri uri, bool insecure, CancellationToken ct)
+    {
         var socket = new ClientWebSocket();
-        Link = new WebSocketLink(socket);
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
         if (insecure) socket.Options.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
-        await socket.ConnectAsync(uri, ct);
-        return Link;
+        try
+        {
+            await socket.ConnectAsync(uri, ct).ConfigureAwait(false);
+            return new WebSocketLink(socket);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
     }
 
     public ValueTask DisposeAsync() => Link?.DisposeAsync() ?? ValueTask.CompletedTask;

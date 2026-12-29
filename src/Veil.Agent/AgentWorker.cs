@@ -405,9 +405,9 @@ public sealed class AgentWorker : BackgroundService
 
         if (string.IsNullOrWhiteSpace(opts.RelayUrl) ||
             !Uri.TryCreate(opts.RelayUrl.Trim(), UriKind.Absolute, out relayUri) ||
-            (relayUri.Scheme is not ("ws" or "wss") && !RelayPolicy.IsNative(relayUri)))
+            !RelayPolicy.IsSupported(relayUri))
         {
-            error = "VeilAgent:RelayUrl requires ws, wss, tcp, tls or quic";
+            error = "VeilAgent:RelayUrl requires ws, wss, h2, h3, https, tcp, tls or quic";
             return false;
         }
 

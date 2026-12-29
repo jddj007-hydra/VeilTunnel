@@ -11,8 +11,17 @@ namespace Veil.Core;
 
 // Four-byte big-endian length, high bit means more fragments. Never allocate
 // from a received length. Keep one reader and one writer per logical stream.
-internal sealed class StreamLink(Stream stream, Func<ValueTask>? release = null) : IFrameLink
+internal sealed class StreamLink(
+    Stream readStream,
+    Stream writeStream,
+    bool flushOnSend = false,
+    Func<ValueTask>? release = null) : IFrameLink
 {
+    public StreamLink(Stream stream, Func<ValueTask>? release = null)
+        : this(stream, stream, flushOnSend: false, release: release)
+    {
+    }
+
     private const uint More = 0x80000000;
     private const int Limit = 1024 * 1024;
     private readonly byte[] _header = new byte[4];
@@ -27,10 +36,10 @@ internal sealed class StreamLink(Stream stream, Func<ValueTask>? release = null)
         if (buffer.IsEmpty) throw new ArgumentException("Empty read buffer");
         if (_remaining == 0)
         {
-            int n = await stream.ReadAsync(_header, ct);
+            int n = await readStream.ReadAsync(_header, ct);
             if (n == 0 && !_more) { IsOpen = false; return FramePart.Eof; }
             if (n == 0) throw new EndOfStreamException();
-            await stream.ReadExactlyAsync(_header.AsMemory(n), ct);
+            await readStream.ReadExactlyAsync(_header.AsMemory(n), ct);
             uint header = BinaryPrimitives.ReadUInt32BigEndian(_header);
             _more = (header & More) != 0;
             _remaining = (int)(header & ~More);
@@ -39,7 +48,7 @@ internal sealed class StreamLink(Stream stream, Func<ValueTask>? release = null)
             _readTotal += _remaining;
         }
         int size = Math.Min(buffer.Length, _remaining);
-        await stream.ReadExactlyAsync(buffer[..size], ct);
+        await readStream.ReadExactlyAsync(buffer[..size], ct);
         _remaining -= size;
         bool end = _remaining == 0 && !_more;
         if (end) _readTotal = 0;
@@ -56,7 +65,9 @@ internal sealed class StreamLink(Stream stream, Func<ValueTask>? release = null)
         {
             BinaryPrimitives.WriteUInt32BigEndian(buf, (uint)bytes.Length | (endOfMessage ? 0 : More));
             bytes.CopyTo(buf.AsMemory(4));
-            await stream.WriteAsync(buf.AsMemory(0, bytes.Length + 4), ct);
+            await writeStream.WriteAsync(buf.AsMemory(0, bytes.Length + 4), ct);
+            if (flushOnSend)
+                await writeStream.FlushAsync(ct);
         }
         finally { ArrayPool<byte>.Shared.Return(buf); }
     }
@@ -67,13 +78,43 @@ internal sealed class StreamLink(Stream stream, Func<ValueTask>? release = null)
         CloseStatus = status;
         return Task.CompletedTask; // owning scope sends EOF when it disposes the stream
     }
-    public void Abort() { IsOpen = false; stream.Dispose(); }
+
+    public void Abort()
+    {
+        IsOpen = false;
+        try { writeStream.Dispose(); } catch { }
+        if (!ReferenceEquals(readStream, writeStream))
+        {
+            try { readStream.Dispose(); } catch { }
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         IsOpen = false;
-        try { await stream.DisposeAsync(); }
-        finally { if (release != null) await release(); }
+        try
+        {
+            if (release != null)
+            {
+                await release();
+            }
+            else
+            {
+                await writeStream.DisposeAsync();
+                if (!ReferenceEquals(readStream, writeStream))
+                    await readStream.DisposeAsync();
+            }
+        }
+        catch
+        {
+            try { writeStream.Dispose(); } catch { }
+            if (!ReferenceEquals(readStream, writeStream))
+            {
+                try { readStream.Dispose(); } catch { }
+            }
+            throw;
+        }
     }
 
     internal static async Task<IFrameLink> DialAsync(Uri uri, bool insecure, CancellationToken ct)

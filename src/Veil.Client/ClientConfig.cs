@@ -320,9 +320,11 @@ internal static class ConfigStore
             throw new ArgumentException("--token is required (or set nodes.<name>.token / tokenFile in config)");
 
         if (!Uri.TryCreate(server, UriKind.Absolute, out var uri) ||
-            (uri.Scheme is not ("ws" or "wss") && (string.IsNullOrWhiteSpace(site) || !Core.RelayPolicy.IsNative(uri))))
+            (uri.Scheme is not ("ws" or "wss") &&
+             !Core.RelayPolicy.IsHttpStream(uri) &&
+             (string.IsNullOrWhiteSpace(site) || !Core.RelayPolicy.IsNative(uri))))
         {
-            throw new ArgumentException("--server requires ws/wss, or tcp/tls/quic with a relay site");
+            throw new ArgumentException("--server requires ws/wss/h2/h3/https, or tcp/tls/quic with a relay site");
         }
 
         return new ClientOptions

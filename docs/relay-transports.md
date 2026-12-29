@@ -24,6 +24,9 @@
 | 接入 URL | Relay 配置 | 说明 |
 | --- | --- | --- |
 | `wss://relay.example.com/api/v1/stream` | 原 Kestrel 或反向代理 | 沿用现有 HTTPS 入口 |
+| `h2://relay.example.com/api/v1/stream` | 原 Kestrel（启用 Http2） | 标准 HTTPS 443 HTTP/2 全双工流（标准 `h2` ALPN，单连接多路复用） |
+| `h3://relay.example.com/api/v1/stream` | 原 Kestrel（启用 Http3） | 标准 HTTPS 443 HTTP/3 全双工流（标准 `h3` ALPN，需 `libmsquic`） |
+| `https://relay.example.com/api/v1/stream` | 原 Kestrel / 反向代理 | 同端口自动降级：`h3` → `h2` → `wss` |
 | `tls://relay.example.com:8445` | Native.Tls | TCP 上的 TLS，使用 PEM 证书和私钥 |
 | `quic://relay.example.com:8445` | Native.Quic | 需允许 UDP 8445，使用同一套证书配置，ALPN 为 veil-relay-1 |
 | `tcp://127.0.0.1:9080` | Native.Tcp | 无 TLS 服务器身份校验，仅用于受信网络 |
