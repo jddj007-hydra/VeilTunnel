@@ -11,6 +11,7 @@ internal sealed class PacketStats
 {
     private long _sent, _received, _sentBytes, _receivedBytes;
     internal long InvalidOutbound, InvalidInbound, QueueFull, DeviceBusy;
+    internal long SentPackets => Interlocked.Read(ref _sent);
 
     internal void Sent(int size)
     {
@@ -25,7 +26,7 @@ internal sealed class PacketStats
     }
 
     public override string ToString() =>
-        $"txPackets={Interlocked.Read(ref _sent)} txBytes={Interlocked.Read(ref _sentBytes)} " +
+        $"txPackets={SentPackets} txBytes={Interlocked.Read(ref _sentBytes)} " +
         $"rxPackets={Interlocked.Read(ref _received)} rxBytes={Interlocked.Read(ref _receivedBytes)} " +
         $"dropOutbound={Interlocked.Read(ref InvalidOutbound)} dropInbound={Interlocked.Read(ref InvalidInbound)} " +
         $"queueFull={Interlocked.Read(ref QueueFull)} deviceBusy={Interlocked.Read(ref DeviceBusy)}";
@@ -33,12 +34,15 @@ internal sealed class PacketStats
 
 internal static class PacketPump
 {
+    internal static readonly TimeSpan RelayProbeInterval = TimeSpan.FromSeconds(10);
+
     internal static string Mode(QuicPath path) => path.Data == null ? "relay" :
         path.Data is QuicDatagramLink ? (path.Punched ? "QUIC punched DATAGRAM" : "QUIC direct DATAGRAM") :
         path.Punched ? "QUIC punched stream" : "QUIC direct stream";
 
     internal static async Task RunAsync(IPacketDevice device, VeilNetPlan plan, IFrameLink control,
-        QuicPath path, VeilCrypto crypto, CancellationToken ct, Action<string> report)
+        QuicPath path, VeilCrypto crypto, CancellationToken ct, Action<string> report,
+        TimeSpan relayKeepAlive = default)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var stop = lifetime.Token;
@@ -49,8 +53,11 @@ internal static class PacketPump
         using var interrupt = datagrams ? stop.Register(data.Abort) : default;
         var stats = new PacketStats();
         int capacity = plan.SendQueueCapacity;
-        var outbound = Channel.CreateBounded<(byte[] Packet, int Length)>(new BoundedChannelOptions(capacity)
-            { SingleReader = true, SingleWriter = true });
+        bool keepAlive = relayKeepAlive > TimeSpan.Zero && path.Data == null;
+        // Reserve one slot for a probe without taking a buffer from the TUN reader.
+        var outbound = Channel.CreateBounded<(byte[] Packet, int Length)>(
+            new BoundedChannelOptions(keepAlive ? capacity + 1 : capacity)
+                { SingleReader = true, SingleWriter = !keepAlive });
         // Each buffer has exactly one owner. Read the TUN directly into the next
         // slot, then give it back only after SendAsync has finished with it.
         var available = Channel.CreateBounded<byte[]>(capacity);
@@ -94,6 +101,13 @@ internal static class PacketPump
             byte[] encrypted = datagrams ? [] : new byte[plan.Mtu + VeilCrypto.MaxFrameOverhead];
             await foreach (var (packet, length) in outbound.Reader.ReadAllAsync(stop))
             {
+                if (length == 0)
+                {
+                    // Force QUIC to check reachability without advancing the E2E
+                    // stream counter. The negotiated relay consumes this frame.
+                    await control.SendAsync(ReadOnlyMemory<byte>.Empty, true, stop);
+                    continue;
+                }
                 if (datagrams) await data.SendAsync(packet.AsMemory(0, length), true, stop);
                 else
                 {
@@ -102,6 +116,19 @@ internal static class PacketPump
                 }
                 stats.Sent(length);
                 if (!available.Writer.TryWrite(packet)) throw new InvalidOperationException("IP buffer accounting");
+            }
+        }
+
+        async Task KeepAlive(TimeSpan interval)
+        {
+            using var timer = new PeriodicTimer(interval);
+            long previous = 0;
+            while (await timer.WaitForNextTickAsync(stop))
+            {
+                long sent = stats.SentPackets;
+                if (sent == previous && outbound.Reader.Count == 0)
+                    outbound.Writer.TryWrite((Array.Empty<byte>(), 0));
+                previous = sent;
             }
         }
 
@@ -136,6 +163,7 @@ internal static class PacketPump
             Send(), Receive(), Report()
         };
         if (path.Data != null) tasks.Add(QuicPath.WatchAsync(control, lifetime));
+        if (keepAlive) tasks.Add(KeepAlive(relayKeepAlive));
         await Task.WhenAny(tasks);
         lifetime.Cancel();
         try { await Task.WhenAll(tasks); }

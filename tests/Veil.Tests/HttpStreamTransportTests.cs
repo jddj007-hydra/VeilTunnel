@@ -23,6 +23,7 @@ using Veil.Server.Relay;
 using Xunit;
 using ClientLogLevel = Veil.Client.LogLevel;
 using ClientOutboundLink = Veil.Client.Core.OutboundLink;
+using ClientProtocol = Veil.Client.Core.RelayProtocol;
 using ClientRelayPolicy = Veil.Client.Core.RelayPolicy;
 
 namespace Veil.Tests;
@@ -389,6 +390,120 @@ public sealed class HttpStreamTransportTests
         Assert.Equal(payload, plainBuf.AsSpan(0, echoLen).ToArray());
     }
 #pragma warning restore CA2252, CA1416
+
+    [Theory]
+    [InlineData("h3", "net://idle", true, true, true)]
+    [InlineData("h3", "net://idle", true, false, true)] // legacy Agent
+    [InlineData("h3", "net://idle", false, true, false)] // legacy Client
+    [InlineData("h3", "127.0.0.1:12345", true, true, false)]
+    [InlineData("h2", "net://idle", true, true, false)]
+    public async Task RelayNegotiatesKeepAliveOnlyForOptedInH3Networks(
+        string scheme, string target, bool request, bool agentRequest, bool accepted)
+    {
+        if (scheme == "h3" && (!QuicListener.IsSupported || !QuicConnection.IsSupported))
+        {
+            Assert.NotEqual("1", Environment.GetEnvironmentVariable("VEIL_REQUIRE_QUIC"));
+            return;
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = cts.Token;
+        using var cert = CreateLoopbackCert();
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, listen =>
+        {
+            listen.Protocols = scheme == "h3" ? HttpProtocols.Http3 : HttpProtocols.Http2;
+            listen.UseHttps(cert);
+        }));
+        var userToken = Guid.NewGuid().ToString("N");
+        var siteToken = Guid.NewGuid().ToString("N");
+        builder.Services.AddVeilRelay(o =>
+        {
+            o.Sites = [new RelaySiteOptions { Id = "office", Token = siteToken, AllowedTargets = [target] }];
+            o.Users = [new RelayUserOptions
+            {
+                Name = "home", Token = userToken, AllowedSites = ["office"], AllowedTargets = [target]
+            }];
+        });
+        await using var app = builder.Build();
+        app.UseVeilRelay();
+        await app.StartAsync(ct);
+        var uri = new Uri($"{scheme}://127.0.0.1:{GetPort(app)}/api/v1/stream");
+        var buffer = new byte[4096];
+
+        async Task<Veil.Client.Core.SealedChannel> OpenAsync(ClientOutboundLink owner)
+        {
+            var link = await owner.ConnectAsync(uri, ct);
+            var crypto = await Veil.Client.Core.VeilCrypto.ClientHandshakeAsync(
+                (buf, t) => Veil.Client.Core.FrameIo.ReceiveBinaryMessageAsync(link, buf, t),
+                (buf, t) => link.SendAsync(buf, true, t).AsTask(),
+                string.Empty, Veil.Client.Core.VeilCrypto.RelayHkdfInfo, ct);
+            return new Veil.Client.Core.SealedChannel(link, crypto);
+        }
+
+        async Task ExpectStatusAsync(Veil.Client.Core.SealedChannel channel, string expected)
+        {
+            int n = await channel.ReceiveSealedAsync(buffer, ct);
+            Assert.True(n > 0);
+            Assert.True(ClientProtocol.TryDecodeStatus(buffer.AsSpan(0, n), out byte status, out string message));
+            Assert.Equal(ClientProtocol.StatusOk, status);
+            Assert.Equal(expected, message);
+        }
+
+        // Use separate Agent control and data streams so each direction can be checked before opening a TUN.
+        await using var registration = new ClientOutboundLink(insecure: true);
+        using var control = await OpenAsync(registration);
+        var register = new ClientProtocol.AgentRegisterRequest
+        {
+            Site = "office", Targets = [target],
+            Proof = ClientProtocol.ComputeAgentProof(siteToken, "office", control.TranscriptHash)
+        };
+        await control.SendSealedAsync(ClientProtocol.EncodeJsonFrame(ClientProtocol.MsgAgentRegister, register), ct);
+        await ExpectStatusAsync(control, "registered");
+
+        await using var client = new ClientOutboundLink(insecure: true);
+        using var connect = await OpenAsync(client);
+        var req = new ClientProtocol.ClientConnectRequest
+        {
+            Site = "office", User = "home", Target = target, NetworkKeepAlive = request,
+            Proof = ClientProtocol.ComputeClientProof(userToken, "home", "office", target, connect.TranscriptHash)
+        };
+        await connect.SendSealedAsync(ClientProtocol.EncodeJsonFrame(ClientProtocol.MsgClientConnect, req), ct);
+        int size = await control.ReceiveSealedAsync(buffer, ct);
+        Assert.True(size > 0);
+        Assert.True(ClientProtocol.TryDecodeJsonFrame<ClientProtocol.RelayDialCommand>(
+            buffer.AsSpan(0, size), ClientProtocol.MsgRelayDial, out var dial, out var error), error);
+        Assert.NotNull(dial);
+
+        await using var agent = new ClientOutboundLink(insecure: true);
+        using var attach = await OpenAsync(agent);
+        var proof = ClientProtocol.ComputeAttachProof(Convert.FromBase64String(dial.Key), dial.Sid, attach.TranscriptHash);
+        var data = new ClientProtocol.AgentAttachRequest { Sid = dial.Sid, Proof = proof, NetworkKeepAlive = agentRequest };
+        await attach.SendSealedAsync(ClientProtocol.EncodeJsonFrame(ClientProtocol.MsgAgentAttach, data), ct);
+        bool agentAccepted = accepted && agentRequest;
+        await ExpectStatusAsync(attach, agentAccepted ? ClientProtocol.PairedWithKeepAlive : "paired");
+        await ExpectStatusAsync(connect, accepted ? ClientProtocol.PairedWithKeepAlive : "paired");
+
+        async Task CheckDirectionAsync(ClientOutboundLink from, ClientOutboundLink to, bool negotiated)
+        {
+            await from.Link!.SendAsync(ReadOnlyMemory<byte>.Empty, true, ct);
+            await from.Link.SendAsync(new byte[] { 42 }, true, ct);
+            if (!negotiated)
+            {
+                var empty = await Veil.Client.Core.FrameIo.ReceiveFullMessageAsync(to.Link!, buffer, ct);
+                Assert.False(empty.Closed);
+                Assert.Equal(0, empty.Count);
+            }
+            var frame = await Veil.Client.Core.FrameIo.ReceiveFullMessageAsync(to.Link!, buffer, ct);
+            Assert.Equal(1, frame.Count);
+            Assert.Equal(42, buffer[0]);
+        }
+
+        await CheckDirectionAsync(client, agent, accepted);
+        await CheckDirectionAsync(agent, client, agentAccepted);
+        Assert.Equal(2, app.Services.GetRequiredService<VeilRelayRegistry>().ActiveRelayBytes);
+    }
 
     [Fact]
     public void RelayPolicy_AllowsH2H3Https_AndBlocksPlaintextDowngrade()

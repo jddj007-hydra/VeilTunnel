@@ -31,7 +31,8 @@ internal sealed partial class TunnelClient
                 using var setup = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 setup.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, 2 * _opt.ConnectTimeout.TotalSeconds)));
                 var link = await owner.ConnectAsync(relay, setup.Token);
-                var result = await EstablishTunnelAsync(link, setup.Token, path, endpoint: relay);
+                var result = await EstablishTunnelAsync(link, setup.Token, path, endpoint: relay,
+                    requestKeepAlive: _opt.IsRelayMode && _opt.Reconnect && owner.NegotiatedTransport == "h3");
                 if (!result.Ok) throw new IOException(result.Error);
                 using var crypto = result.Crypto!;
                 var active = result.Network ?? throw new IOException("Missing accepted VeilNet plan");
@@ -43,7 +44,8 @@ internal sealed partial class TunnelClient
                 started = Stopwatch.GetTimestamp();
                 _log.Info($"VeilNet {_opt.VeilNet!.Interface} active via {PacketPump.Mode(path)} MTU={active.Mtu}");
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var run = PacketPump.RunAsync(device, active, link, path, crypto, session.Token, _log.Info);
+                var run = PacketPump.RunAsync(device, active, link, path, crypto, session.Token, _log.Info,
+                    result.NetworkKeepAlive ? PacketPump.RelayProbeInterval : default);
                 var recover = _routes.Background && path.Data == null && _opt.Reconnect &&
                     _opt.Mode != RouteMode.PreferRelay;
                 var tasks = new List<Task> { run };

@@ -17,8 +17,8 @@ namespace Veil.Server.Relay;
 ///   - Agent data channel     (0x23 AgentAttach   → spliced to waiting Client WS)
 ///   - Client tunnel request  (0x21 ClientConnect → triggers Dial → spliced to Agent Data WS)
 ///
-/// After the Relay sends StatusOk("paired") to both sides, it blindly forwards raw
-/// WebSocket frames so Client and Agent run their own E2E crypto handshake and tunnel.
+/// After pairing, the Relay forwards the E2E handshake and tunnel frames unchanged.
+/// Negotiated HTTP/3 transport keepalives stop at the Relay.
 /// </summary>
 public sealed class VeilRelayMiddleware
 {
@@ -78,7 +78,8 @@ public sealed class VeilRelayMiddleware
                 var streamIp = VeilMiddleware.GetClientIp(context);
                 await HttpStreamServer.PrepareStreamResponseAsync(context, streamContentType).ConfigureAwait(false);
                 var streamLink = new StreamLink(context.Request.Body, context.Response.Body, flushOnSend: true);
-                await ServeAsync(streamLink, streamIp, context.RequestAborted).ConfigureAwait(false);
+                await ServeAsync(streamLink, streamIp, context.RequestAborted,
+                    http3: HttpProtocol.IsHttp3(context.Request.Protocol)).ConfigureAwait(false);
                 return;
             }
 
@@ -103,7 +104,7 @@ public sealed class VeilRelayMiddleware
         await ServeAsync(new WebSocketLink(socket), VeilMiddleware.GetClientIp(context), context.RequestAborted);
     }
 
-    internal async Task ServeAsync(IFrameLink ws, string remoteIp, CancellationToken ct)
+    internal async Task ServeAsync(IFrameLink ws, string remoteIp, CancellationToken ct, bool http3 = false)
     {
         var opts = _options.CurrentValue;
         var connId = ShortId();
@@ -175,13 +176,13 @@ public sealed class VeilRelayMiddleware
                 case RelayProtocol.MsgClientDatagram:
                 case RelayProtocol.MsgClientConnect:
                     wsOwnedByHandler = true;
-                    await HandleClientConnectAsync(ws, channel, frameCopy, connId, remoteIp, ct)
+                    await HandleClientConnectAsync(ws, channel, frameCopy, connId, remoteIp, ct, http3)
                         .ConfigureAwait(false);
                     break;
 
                 case RelayProtocol.MsgAgentAttach:
                     wsOwnedByHandler = true;
-                    await HandleAgentAttachAsync(ws, channel, frameCopy, connId, remoteIp, ct)
+                    await HandleAgentAttachAsync(ws, channel, frameCopy, connId, remoteIp, ct, http3)
                         .ConfigureAwait(false);
                     break;
 
@@ -333,7 +334,8 @@ public sealed class VeilRelayMiddleware
         byte[] attachFrame,
         string connId,
         string remoteIp,
-        CancellationToken requestAborted)
+        CancellationToken requestAborted,
+        bool http3)
     {
         if (!RelayProtocol.TryDecodeJsonFrame<RelayProtocol.AgentAttachRequest>(
                 attachFrame, RelayProtocol.MsgAgentAttach, out var req, out var decodeErr) || req is null)
@@ -351,7 +353,8 @@ public sealed class VeilRelayMiddleware
             channel.TranscriptHash,
             req.Proof,
             ws,
-            channel);
+            channel,
+            http3 && req.NetworkKeepAlive);
 
         if (!ok || waitCompletion is null)
         {
@@ -374,7 +377,8 @@ public sealed class VeilRelayMiddleware
         byte[] connectFrame,
         string sid,
         string clientIp,
-        CancellationToken requestAborted)
+        CancellationToken requestAborted,
+        bool http3)
     {
         var opts = _options.CurrentValue;
 
@@ -526,18 +530,18 @@ public sealed class VeilRelayMiddleware
             }
 
             hasAttachedAgent = true;
+            bool clientKeepAlive = http3 && req.NetworkKeepAlive && TargetMatcher.IsNetwork(target);
+            bool agentKeepAlive = clientKeepAlive && outcome.NetworkKeepAlive;
 
             // Notify Agent FIRST, then Client, before starting raw WS↔WS splice so the
             // Client's E2E ClientHello can never overtake StatusOk on Agent's TCP stream.
             using (var pairCts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted, session.Cts.Token))
             {
                 pairCts.CancelAfter(opts.HandshakeTimeout);
-                await outcome.AgentChannel!.SendSealedAsync(
-                    RelayProtocol.EncodeStatus(RelayProtocol.StatusOk, "paired"),
-                    pairCts.Token).ConfigureAwait(false);
-                await clientChannel.SendSealedAsync(
-                    RelayProtocol.EncodeStatus(RelayProtocol.StatusOk, "paired"),
-                    pairCts.Token).ConfigureAwait(false);
+                await outcome.AgentChannel!.SendSealedAsync(RelayProtocol.EncodePaired(agentKeepAlive), pairCts.Token)
+                    .ConfigureAwait(false);
+                await clientChannel.SendSealedAsync(RelayProtocol.EncodePaired(clientKeepAlive), pairCts.Token)
+                    .ConfigureAwait(false);
             }
 
             outcome.AgentChannel!.Dispose();
@@ -547,7 +551,7 @@ public sealed class VeilRelayMiddleware
                 "[{Sid}] relay paired user={User} ip={Ip} site={Site} target={Target}",
                 sid, user.Name, clientIp, site.Id, target);
 
-            await SpliceAsync(clientWs, outcome.AgentWs!, session, opts, requestAborted)
+            await SpliceAsync(clientWs, outcome.AgentWs!, session, opts, requestAborted, clientKeepAlive, agentKeepAlive)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException)
@@ -591,7 +595,9 @@ public sealed class VeilRelayMiddleware
         IFrameLink agentWs,
         ActiveSession session,
         VeilRelayOptions opts,
-        CancellationToken requestAborted)
+        CancellationToken requestAborted,
+        bool clientKeepAlive,
+        bool agentKeepAlive)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(requestAborted, session.Cts.Token);
         if (opts.IdleTimeout > TimeSpan.Zero)
@@ -600,9 +606,9 @@ public sealed class VeilRelayMiddleware
         var bufSize = Math.Clamp(opts.BufferSize, 4096, 256 * 1024);
 
         var c2a = PumpFramesAsync(clientWs, agentWs, bufSize, linked, opts.IdleTimeout,
-            n => Interlocked.Add(ref session.BytesClientToAgent, n));
+            n => Interlocked.Add(ref session.BytesClientToAgent, n), clientKeepAlive);
         var a2c = PumpFramesAsync(agentWs, clientWs, bufSize, linked, opts.IdleTimeout,
-            n => Interlocked.Add(ref session.BytesAgentToClient, n));
+            n => Interlocked.Add(ref session.BytesAgentToClient, n), agentKeepAlive);
 
         var finished = await Task.WhenAny(c2a, a2c).ConfigureAwait(false);
         if (!linked.IsCancellationRequested)
@@ -612,16 +618,18 @@ public sealed class VeilRelayMiddleware
         await Task.WhenAll(IgnoreAsync(c2a), IgnoreAsync(a2c)).ConfigureAwait(false);
     }
 
-    private static async Task PumpFramesAsync(
+    internal static async Task PumpFramesAsync(
         IFrameLink src,
         IFrameLink dst,
         int bufSize,
         CancellationTokenSource sessionCts,
         TimeSpan idleTimeout,
-        Action<int> onBytes)
+        Action<int> onBytes,
+        bool keepAlive = false)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(bufSize);
         var ct = sessionCts.Token;
+        bool atBoundary = true;
         try
         {
             while (!ct.IsCancellationRequested &&
@@ -633,6 +641,12 @@ public sealed class VeilRelayMiddleware
 
                 if (result.Closed)
                     break;
+
+                // Only standalone empty messages are transport probes. An empty
+                // final fragment must still finish the preceding payload.
+                if (keepAlive && atBoundary && result.Count == 0 && result.EndOfMessage)
+                    continue;
+                atBoundary = result.EndOfMessage;
 
                 if (idleTimeout > TimeSpan.Zero)
                 {

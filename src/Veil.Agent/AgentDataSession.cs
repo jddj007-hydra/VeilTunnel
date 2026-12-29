@@ -63,6 +63,10 @@ internal sealed class AgentDataSession
                 ws = await owner.ConnectAsync(_relayUri, connectCts.Token).ConfigureAwait(false);
             }
 
+            // A retry can put data on a different QUIC connection from the
+            // control channel. Control heartbeats cannot keep that path alive.
+            bool keepAlive = owner.NegotiatedTransport == "h3" && TargetMatcher.IsNetwork(_dial.Target);
+
             // 2) Relay transport handshake + AgentAttach
             using (var attachCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
@@ -79,7 +83,7 @@ internal sealed class AgentDataSession
                 var proof = RelayProtocol.ComputeAttachProof(attachKey, sid, relayChannel.TranscriptHash);
                 var attachFrame = RelayProtocol.EncodeJsonFrame(
                     RelayProtocol.MsgAgentAttach,
-                    new RelayProtocol.AgentAttachRequest { Sid = sid, Proof = proof });
+                    new RelayProtocol.AgentAttachRequest { Sid = sid, Proof = proof, NetworkKeepAlive = keepAlive });
 
                 await relayChannel.SendSealedAsync(attachFrame, attachCts.Token).ConfigureAwait(false);
 
@@ -97,6 +101,7 @@ internal sealed class AgentDataSession
                     _logger.LogWarning("[{Sid}] relay attach failed: status={Status} {Msg}", sid, status, msg);
                     return;
                 }
+                keepAlive = keepAlive && msg == RelayProtocol.PairedWithKeepAlive;
             }
 
             // 3) Relay splice is live — run E2E handshake directly with Client.
@@ -233,7 +238,8 @@ internal sealed class AgentDataSession
                     sessionCts.CancelAfter(Timeout.InfiniteTimeSpan);
                     _logger.LogInformation("[{Sid}] VeilNet active via {Transport}", sid, PacketPump.Mode(path));
                     await PacketPump.RunAsync(device, plan, ws, path, e2eCrypto, sessionCts.Token,
-                        summary => _logger.LogInformation("[{Sid}] {Stats}", sid, summary));
+                        summary => _logger.LogInformation("[{Sid}] {Stats}", sid, summary),
+                        keepAlive ? PacketPump.RelayProbeInterval : default);
                     return;
                 }
 

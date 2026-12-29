@@ -166,7 +166,8 @@ public sealed class VeilRelayRegistry : IDisposable
         ReadOnlySpan<byte> transcriptHash,
         string? proof,
         IFrameLink agentWs,
-        SealedChannel agentChannel)
+        SealedChannel agentChannel,
+        bool networkKeepAlive)
     {
         if (!_pending.TryGetValue(sessionId, out var pending))
             return (false, RelayProtocol.StatusTimeout, "unknown or expired session", null);
@@ -178,7 +179,7 @@ public sealed class VeilRelayRegistry : IDisposable
             return (false, RelayProtocol.StatusBadRequest, "session already claimed", null);
 
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!claimed.Tcs.TrySetResult(AttachOutcome.Attached(agentWs, agentChannel, done)))
+        if (!claimed.Tcs.TrySetResult(AttachOutcome.Attached(agentWs, agentChannel, done, networkKeepAlive)))
         {
             claimed.Dispose();
             return (false, RelayProtocol.StatusTimeout, "client disconnected", null);
@@ -360,10 +361,11 @@ internal readonly record struct AttachOutcome(
     SealedChannel? AgentChannel,
     TaskCompletionSource? Completed,
     byte FailStatus,
-    string FailMessage)
+    string FailMessage,
+    bool NetworkKeepAlive = false)
 {
-    public static AttachOutcome Attached(IFrameLink ws, SealedChannel ch, TaskCompletionSource done)
-        => new(true, ws, ch, done, RelayProtocol.StatusOk, string.Empty);
+    public static AttachOutcome Attached(IFrameLink ws, SealedChannel ch, TaskCompletionSource done, bool networkKeepAlive)
+        => new(true, ws, ch, done, RelayProtocol.StatusOk, string.Empty, networkKeepAlive);
 
     public static AttachOutcome Rejected(byte status, string msg)
         => new(false, null, null, null, status, msg);

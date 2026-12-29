@@ -1,10 +1,31 @@
 using Veil.Client.Core;
+using Veil.Server.Relay;
 using Xunit;
 
 namespace Veil.Tests;
 
 public class StreamLinkTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RelayOnlyConsumesNegotiatedStandaloneKeepAlives(bool keepAlive)
+    {
+        const string empty = "00000000";
+        const string fragmented = "80000002aabb" + empty; // empty final fragment
+        const string packet = "00000001cc";
+        const string input = empty + fragmented + empty + packet;
+        await using var source = new Veil.Core.StreamLink(new MemoryStream(Convert.FromHexString(input)));
+        using var result = new MemoryStream();
+        await using var destination = new Veil.Core.StreamLink(result);
+        using var session = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        int bytes = 0;
+        await VeilRelayMiddleware.PumpFramesAsync(source, destination, 4096, session, TimeSpan.Zero,
+            n => bytes += n, keepAlive);
+        Assert.Equal(Convert.FromHexString(keepAlive ? fragmented + packet : input), result.ToArray());
+        Assert.Equal(3, bytes);
+    }
+
     [Fact]
     public async Task SmallBuffersPreserveFragments()
     {

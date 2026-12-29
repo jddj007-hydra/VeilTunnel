@@ -98,6 +98,8 @@ go build -C tools/veil-dgram -mod=readonly -trimpath .
 
 ## 故障、性能与回滚
 
+- **HTTP/3 中继保活**。开启自动重连后，客户端和 Relay 会在配对时协商保活。仅对实际使用 HTTP/3 的中继网络连接生效。Agent 也会为自己的 HTTP/3 数据连接单独请求确认，避免在重试后仅有控制连接收到心跳。协商成功的一端每 10 秒检查一次，上一周期没有发包且队列为空时发送一个空帧。Relay 就地丢弃探测帧，不转发给对端，也不重置 `VeilRelay.IdleTimeout`。
+  旧客户端或旧 Relay 沿用原行为。旧 Agent 仍能连接，但若它的控制连接和数据连接分开，空闲的数据连接仍可能超时。建议三端一起升级。
 - `QUIC punched DATAGRAM` 表示打洞后走数据报，`QUIC direct DATAGRAM` 表示固定地址或 IPv6 直连，`stream` 表示可靠 QUIC 流，`via relay` 表示中继。配对和撤权需要 Relay 在线。直连使用端到端传递的临时证书指纹与一次性票据认证。数据报由 QUIC TLS 保护，允许丢失和乱序。可靠流继续使用 Veil 密封帧。
 - MTU 可选 576–1150，默认 1120。限制为 1200 字节 QUIC 外层载荷留出空间。发送队列默认最多 128 个 IP 包（SendQueueCapacity 可选 8–512），满时丢弃新包。保留路径 MTU 发现所需的 ICMP。远端网关 Linux 可用 `ping -M do -s 1092 10.88.0.1` 核验 1120 字节内层 MTU。
 - VeilNet 的 auto 在启动时直接试连。直连断开后以 reconnectDelay 为初始间隔重建，打洞失败可走中继。probeIntervalSeconds 为正时，auto 或 prefer-direct 在中继期间定期探测，需额外一个并发名额。同一候选连续成功两次才重建会话，失败或换候选会重新计数。默认切换期间网卡和路由会短暂消失，可[设置 InterfaceHoldSeconds](operations.md#切换与性能) 在重连期间短时保留接口，已有 TCP 连接可能中断。对于不允许走其他路径的目标，另用防火墙限制出口。

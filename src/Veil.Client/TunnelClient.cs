@@ -303,9 +303,10 @@ internal sealed partial class TunnelClient
     }
 
     private async Task<EstablishResult> EstablishTunnelAsync(IFrameLink ws, CancellationToken ct, QuicPath? path = null,
-        bool probe = false, Uri? endpoint = null, bool health = false)
+        bool probe = false, Uri? endpoint = null, bool health = false, bool requestKeepAlive = false)
     {
         var relay = endpoint ?? _opt.Server;
+        bool networkKeepAlive = false;
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         // Phase 1 & 2 (Mode D only): authenticate to Relay and pair with the site's Agent.
         if (_opt.IsRelayMode)
@@ -332,6 +333,7 @@ internal sealed partial class TunnelClient
 
                 var req = new RelayProtocol.ClientConnectRequest
                 {
+                    NetworkKeepAlive = requestKeepAlive,
                     User = user,
                     Site = site,
                     Target = target,
@@ -364,6 +366,7 @@ internal sealed partial class TunnelClient
                     var detail = string.IsNullOrWhiteSpace(rMsg) ? $"status={rStatus}" : rMsg;
                     return EstablishResult.Fail(detail, permanent: perm);
                 }
+                networkKeepAlive = requestKeepAlive && rMsg == RelayProtocol.PairedWithKeepAlive;
             }
         }
 
@@ -462,7 +465,7 @@ internal sealed partial class TunnelClient
                 crypto.Dispose();
                 return EstablishResult.Fail("direct-only refused relay data path", permanent: true);
             }
-            return EstablishResult.Success(crypto) with { Network = accepted };
+            return EstablishResult.Success(crypto) with { Network = accepted, NetworkKeepAlive = networkKeepAlive };
         }
         catch
         {
@@ -615,6 +618,7 @@ internal sealed partial class TunnelClient
     private readonly record struct EstablishResult(bool Ok, VeilCrypto? Crypto, string? Error, bool Permanent)
     {
         internal VeilNetPlan? Network { get; init; }
+        internal bool NetworkKeepAlive { get; init; }
         public static EstablishResult Success(VeilCrypto crypto) => new(true, crypto, null, false);
         public static EstablishResult Fail(string error, bool permanent) => new(false, null, error, permanent);
     }

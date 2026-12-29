@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 #if VEIL_CLIENT_CORE
 namespace Veil.Client.Core;
@@ -45,6 +46,7 @@ internal static class RelayProtocol
     public const byte MsgPing = 0x24;
     public const byte MsgPong = 0x25;
     public const byte MsgAgentDialReject = 0x26;
+    public const string PairedWithKeepAlive = "paired+keepalive/1";
 
     public const byte StatusOk = 0;
     public const byte StatusUnauthorized = 1;
@@ -89,6 +91,8 @@ internal static class RelayProtocol
 
     public sealed class ClientConnectRequest
     {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool NetworkKeepAlive { get; set; }
         public string User { get; set; } = string.Empty;
         public string Site { get; set; } = string.Empty;
         public string Target { get; set; } = string.Empty;
@@ -105,6 +109,8 @@ internal static class RelayProtocol
 
     public sealed class AgentAttachRequest
     {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool NetworkKeepAlive { get; set; }
         public string Sid { get; set; } = string.Empty;
         public string Proof { get; set; } = string.Empty;
     }
@@ -187,6 +193,9 @@ internal static class RelayProtocol
             return false;
         }
     }
+
+    public static byte[] EncodePaired(bool keepAlive) =>
+        EncodeStatus(StatusOk, keepAlive ? PairedWithKeepAlive : "paired");
 
     public static byte[] EncodeStatus(byte status, string message = "")
     {
